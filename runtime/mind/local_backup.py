@@ -1,4 +1,4 @@
-"""Keep verified HiveDot snapshots on a second local disk. The NAS backup stays the off-machine copy."""
+"""Keep verified HiveDot snapshots on a second local disk. It does not replace a copy kept away from this computer."""
 from contextlib import closing
 import datetime
 import os

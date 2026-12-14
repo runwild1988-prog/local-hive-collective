@@ -38,11 +38,10 @@ FALLBACK_RULES = """How this Hive group works
 
 
 def board_folder():
-    """The board's code: named explicitly, else shipped beside this file, else where it was first built."""
+    """The board's code: named explicitly (a developer's own copy), else shipped beside this file."""
     if os.environ.get("HIVE_ROOM_SOURCE"):
         return Path(os.environ["HIVE_ROOM_SOURCE"])
-    shipped = HERE / "runtime" / "board"
-    return shipped if shipped.is_dir() else Path.home() / "Work/common-room"
+    return HERE / "runtime" / "board"
 
 
 def rules():
@@ -194,7 +193,7 @@ def answer(hive, message):
         asked = params.get("protocolVersion")
         return ok({"protocolVersion": asked if asked in VERSIONS else VERSIONS[0],
                    "capabilities": {"tools": {}},
-                   "serverInfo": {"name": "hive", "version": "0.2.1"},
+                   "serverInfo": {"name": "hive", "version": "0.3.0"},
                    "instructions": rules()})
     if method == "ping":
         return ok({})

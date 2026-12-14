@@ -1,0 +1,539 @@
+{
+  "format": 1,
+  "configure": [
+    "-DSTINGER_RELEASE=ON",
+    "-DBUILD_TESTING=OFF"
+  ],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "bytes": 5132,
+      "sha256": "c0993ca16de8b34c2dbcdc793a7a9c94ae649105e86492afbe96a0bff1f0b392"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 1227,
+      "sha256": "c83e0ae63bdd9e13ad85a6fb9ac2b9c4cfb913863071fc07950bb62b149f28f8"
+    },
+    {
+      "path": "RELEASE-TEST",
+      "bytes": 71,
+      "sha256": "196f350e1b46fc0f2fc00bed800b8aded0dfb739cf41788b7f656baceeefff4a"
+    },
+    {
+      "path": "bin/release-inputs.py",
+      "bytes": 3275,
+      "sha256": "a0dca0e75d995a2dacd0fc91cafd04a39556696bc97f27e0f3bef309aac984db"
+    },
+    {
+      "path": "docs/integration-contract.md",
+      "bytes": 15682,
+      "sha256": "0c1f95fc7f4d779187bd5a4a5f2559032efd6242d46e4d3a0281d962d9735d76"
+    },
+    {
+      "path": "plugin/HivePanel.qml",
+      "bytes": 1442,
+      "sha256": "87bffb750dbcff98d081b04e25098b6ef654e97aedc6d83e5b2da73ac6dcb6a7"
+    },
+    {
+      "path": "plugin/plugin.cpp",
+      "bytes": 614,
+      "sha256": "98b357a95162014efbf08d7df2a5b30f2cbfc12cb8c88576fec0dfbf0a771ca0"
+    },
+    {
+      "path": "plugin/qmldir",
+      "bytes": 40,
+      "sha256": "8a9f281a12393deb8c9090fdc00e375fc92fc5e4e69b8cb233fbc105bc85baef"
+    },
+    {
+      "path": "share/OMACUT-LICENSE",
+      "bytes": 1081,
+      "sha256": "e80932638f58384c6dff5545fe223dc8469d6cf5872a6353419037410a7d8331"
+    },
+    {
+      "path": "share/PORTAL-PROVENANCE.txt",
+      "bytes": 232,
+      "sha256": "2d25621a8e91ee4bd8025337469a89b61b79b5ebdbf0a99f21febf6e1d3a9acf"
+    },
+    {
+      "path": "share/assistant.svg",
+      "bytes": 147,
+      "sha256": "075f1fa668fd7bd067878a9a7744e030ec6979836b0344d1a293725bf0eef1de"
+    },
+    {
+      "path": "share/joker-laugh.json",
+      "bytes": 404,
+      "sha256": "8a12fc9213e10741fcd68ad2b732bcef2a28e0eb8488bee3b7964b3c6bcd168f"
+    },
+    {
+      "path": "share/joker-laugh.wav",
+      "bytes": 93130,
+      "sha256": "e970c560eefba15ee3a2bdcc446684772ed3169e0aeed811eaf421a13bdca69f"
+    },
+    {
+      "path": "share/microphone.svg",
+      "bytes": 267,
+      "sha256": "6044750e955e6b997b8cc190b751f0b7d32ecef73362cc98ac6a36be6163a1d6"
+    },
+    {
+      "path": "share/speaker.svg",
+      "bytes": 315,
+      "sha256": "a37700fe8beffa845fc865141fb6bfce4fb8fcf7e927272f9d20f1d4886e40ed"
+    },
+    {
+      "path": "share/stinger.desktop",
+      "bytes": 161,
+      "sha256": "cd5c878bfd6217e4fe5e3d3d1f05ba60eae59fbaaa9cc6ef32ce9c85c4d785d1"
+    },
+    {
+      "path": "share/stinger.png",
+      "bytes": 1425573,
+      "sha256": "0dcc6d8eaec3a4f48dc2871c54ae502146b6a3a54cb52ce4a1f27cad80375b4f"
+    },
+    {
+      "path": "src/AppDialogs.qml",
+      "bytes": 17765,
+      "sha256": "c7daa1355ffd875daba2de715a38a9731770dcc5ddd9c178b10057d0771f4d96"
+    },
+    {
+      "path": "src/CapabilityDialog.qml",
+      "bytes": 6074,
+      "sha256": "47e865f4c22a1e20e45ebad517c69bc8acecb864c61fddb7e11ae3bf7f4b9973"
+    },
+    {
+      "path": "src/ChipButton.qml",
+      "bytes": 2263,
+      "sha256": "f5efaecf3c0fc36615e4b46ca83119ab0277af26c696dc6b21dade2c9fe37d93"
+    },
+    {
+      "path": "src/DesktopToolsDialog.qml",
+      "bytes": 2071,
+      "sha256": "99ad0fb0b3654e5769a6fb439cc4fd9c316b4f760d1d55845a0f6e24f1acdd70"
+    },
+    {
+      "path": "src/EmojiPicker.qml",
+      "bytes": 1975,
+      "sha256": "2cb770c5cde861859a04f72a6bfdabe99d45b3cb74d792bb015b9ee43015c17f"
+    },
+    {
+      "path": "src/FormFields.qml",
+      "bytes": 4956,
+      "sha256": "f40ad3d747d33c98803d91c944bf610e7608eb335e838a8c7018869810d6a1eb"
+    },
+    {
+      "path": "src/GagEditor.qml",
+      "bytes": 10909,
+      "sha256": "cd26a06f93415da5a2e746ad57ea5ba7fbdccf372308f615f4519e3cf252a881"
+    },
+    {
+      "path": "src/GlowButton.qml",
+      "bytes": 2920,
+      "sha256": "547b8530751f8c631e12ebf05fe60b373588dded4f00a96646b0a57977ee3895"
+    },
+    {
+      "path": "src/Honeycomb.qml",
+      "bytes": 1346,
+      "sha256": "e12179e683480abf59281e25fba79e3201126fea00b5a5f6b79a1da83f83aca2"
+    },
+    {
+      "path": "src/JobDialogs.qml",
+      "bytes": 14375,
+      "sha256": "56cda5a3d6bad4fcc0fb21d2cad8f2df6034af7d3fa2de1dbb2188752caafede"
+    },
+    {
+      "path": "src/JokerDeck.qml",
+      "bytes": 9433,
+      "sha256": "981ccc72fc649debb1f3455bc0b0250ff6f21119dec89ededa8ec9b9ae3569b7"
+    },
+    {
+      "path": "src/JokerHex.qml",
+      "bytes": 3818,
+      "sha256": "e34fec0c0340cd9e335104acefc06070552c51f4ae3422fd81bde2795baa5296"
+    },
+    {
+      "path": "src/Main.qml",
+      "bytes": 999,
+      "sha256": "8a2b571b9500ebaacd5bf6c85d3cc538f9547d8f47ae23a56a3d9e4db229d454"
+    },
+    {
+      "path": "src/ModelFoldersDialog.qml",
+      "bytes": 8286,
+      "sha256": "034bc30ddc7aaf0ca91aeae16021331255f36a664ff2459c0edafd89830d3a26"
+    },
+    {
+      "path": "src/NeonComb.qml",
+      "bytes": 2273,
+      "sha256": "94fc6468834167df666f2a4c98e22a9abe95b64538e0d535dbfcec04e972b143"
+    },
+    {
+      "path": "src/PagesDialog.qml",
+      "bytes": 5433,
+      "sha256": "0c8ebfb332a0cc5193a91834b5172e88d6de97e2220816fc35b9ad57b8364df6"
+    },
+    {
+      "path": "src/PlainComboBox.qml",
+      "bytes": 977,
+      "sha256": "b23f771a9110ef3407b1f90075dce0963dec93d669e6f33301dfc98391f6a1f4"
+    },
+    {
+      "path": "src/PlainLabel.qml",
+      "bytes": 76,
+      "sha256": "d60cfc6ad89e0833de2230163128cd18e70004e66798ea2c8c42f4c9c6224849"
+    },
+    {
+      "path": "src/PlainText.qml",
+      "bytes": 51,
+      "sha256": "20bb6ed1b71b27f8a14648a21bd5831e5727628df79cba6086e8338233335824"
+    },
+    {
+      "path": "src/PlainToolTip.qml",
+      "bytes": 198,
+      "sha256": "b771d422ac05d62ca1c989288228135dbf9cb88a469788612144affd0eae60e2"
+    },
+    {
+      "path": "src/PrivatePane.qml",
+      "bytes": 4949,
+      "sha256": "f11d256e8c68ef34ecce4d82ac576f3879a07d0b805bbbe49d1e7c6cf2ed7518"
+    },
+    {
+      "path": "src/RuntimeSetupDialog.qml",
+      "bytes": 6404,
+      "sha256": "9db1e8969d90270763b591154d630f0c1225942f9117cce823031d29932023f0"
+    },
+    {
+      "path": "src/SessionDialog.qml",
+      "bytes": 5543,
+      "sha256": "b9c0c137e3da58340b9ef903f8d290a03f2eb3280ab13d73814f02ffbb4dfae9"
+    },
+    {
+      "path": "src/SkillsDialog.qml",
+      "bytes": 9418,
+      "sha256": "d0932682860b4028080b338d820b3c87d7a6477b403c7ff2a044a5081c2ede6b"
+    },
+    {
+      "path": "src/StingerDialog.qml",
+      "bytes": 995,
+      "sha256": "d7696e4b3eff8220f5f26591f9018ea26e9d7aa61b50a02e61f92ca3badcc7c7"
+    },
+    {
+      "path": "src/StingerLook.qml",
+      "bytes": 1586,
+      "sha256": "c5263ca524e8a988845ce7d25be707632b4b6167245ef15dea9b253954d8a49e"
+    },
+    {
+      "path": "src/StingerView.qml",
+      "bytes": 84521,
+      "sha256": "cf26e72f869b9731f189ee4274266d565ba6c59acec41a3b93f07d90d1369f91"
+    },
+    {
+      "path": "src/TerminalMenu.qml",
+      "bytes": 2230,
+      "sha256": "e2d41b69e75bdadbe82fb400feeee0952d4363263994b22fbfc5dad695544a93"
+    },
+    {
+      "path": "src/WorkspaceDialog.qml",
+      "bytes": 4996,
+      "sha256": "bea079c7ff1334c035cb0348f977337842a38c88980eac82490fd1bb80fc8c49"
+    },
+    {
+      "path": "src/appcontrols.cpp",
+      "bytes": 20647,
+      "sha256": "f796c776458f9fb2bd95d8f11689bbe909e686b87bb5bcf3e4c49f51df0a8faf"
+    },
+    {
+      "path": "src/appcontrols.h",
+      "bytes": 6423,
+      "sha256": "e80959f3b516056ad5e475060d12b3d824e6f825b0b5c3a2a1a3a4f9a1e95375"
+    },
+    {
+      "path": "src/backend.cpp",
+      "bytes": 42391,
+      "sha256": "02f80dd9000160c44c12699c1aca60266c96bec73e5518de01732569bb278559"
+    },
+    {
+      "path": "src/backend.h",
+      "bytes": 14154,
+      "sha256": "d77360ced612f241d144abfca4ca5fc434952aa71173053be3ca791d202d7ddb"
+    },
+    {
+      "path": "src/capabilitycatalog.cpp",
+      "bytes": 7135,
+      "sha256": "469e404b2fe3325c9a87e62262d1688c3f63d815a8c1a371f60f1915ace34738"
+    },
+    {
+      "path": "src/capabilitycatalog.h",
+      "bytes": 1913,
+      "sha256": "1e7bc4d76794de83e15f4c23ef9e2f0faf090d2bce6c340e2ac3cf7d96f4e5fd"
+    },
+    {
+      "path": "src/filepicker.h",
+      "bytes": 738,
+      "sha256": "d7e2285a62cd5e0080e51f0312deb5353d2af5eac59226ff860731be3687d311"
+    },
+    {
+      "path": "src/i18n/da.json",
+      "bytes": 14045,
+      "sha256": "97646bdb05c41b1dc23dce8ceab2630de8588a4f17704c5f1bb6932f9c44ae1c"
+    },
+    {
+      "path": "src/i18n/en.json",
+      "bytes": 56927,
+      "sha256": "eba4e4f1bd1c3259c033cb99892dcf112e3138547fac50ca50a7197f5e3e22d1"
+    },
+    {
+      "path": "src/images.cpp",
+      "bytes": 8120,
+      "sha256": "fb7ab65189070239dafaa297ee19dfe5038b2af19533dc4090ef1da1dcb0244d"
+    },
+    {
+      "path": "src/interface.cpp",
+      "bytes": 3899,
+      "sha256": "03072bdadc3e2692d5753f4470f9508ba034b4181e554da6cd70952313d1e46c"
+    },
+    {
+      "path": "src/interfacepreferences.h",
+      "bytes": 422,
+      "sha256": "d4bafa038fca8736eb6f55c602b0d1b840e9bce8d1246586dbb8994d46ac7b01"
+    },
+    {
+      "path": "src/interfacesound.cpp",
+      "bytes": 1215,
+      "sha256": "73c7c8f8363be288c7e6197ef4111d2a4ceda62740eddab40b01c4b9cb84d76d"
+    },
+    {
+      "path": "src/interfacesound.h",
+      "bytes": 918,
+      "sha256": "4030dcec2e2c9a07bbcabfb03d1f7c35b47842e921c40a7fde499072580b4286"
+    },
+    {
+      "path": "src/jobcontrols.cpp",
+      "bytes": 9187,
+      "sha256": "86e103b8124d15d2007203bc119d2f401680b1118edaf7ef1f1b141e921c6cb5"
+    },
+    {
+      "path": "src/jobcontrols.h",
+      "bytes": 2119,
+      "sha256": "e108690affa0f55707f06408bf8aaf913b0e7b75fdc7eedac2b5dde99a9cbe0c"
+    },
+    {
+      "path": "src/jokercontrols.cpp",
+      "bytes": 3944,
+      "sha256": "f44c2a0a65aea9934b7ffa0f14df0bd15173126ec523eefe54a9500d1da5a72f"
+    },
+    {
+      "path": "src/jokercontrols.h",
+      "bytes": 1387,
+      "sha256": "06afe0923872d7aa41e1e2a615050852db34579544d09a57e0ef93cea0b6df65"
+    },
+    {
+      "path": "src/jokersync.cpp",
+      "bytes": 2894,
+      "sha256": "066d44e2ec875dbb82decfb28c2be0fa35b81851978a5964f29f52f977fef752"
+    },
+    {
+      "path": "src/jokersync.h",
+      "bytes": 1012,
+      "sha256": "1d810f77ba910e530f77e329263510c94a5287680620c1fa852d618c1474f1db"
+    },
+    {
+      "path": "src/main.cpp",
+      "bytes": 5613,
+      "sha256": "d882931dc7672a12a500aa74d5810a67bd8cfda8b80d92bec86075aa9f945da9"
+    },
+    {
+      "path": "src/messagemodel.cpp",
+      "bytes": 2182,
+      "sha256": "1fe4e60ef647eb2472f6d7c005f15dd93b2346f53fa9fe0dfebe83d04fb07801"
+    },
+    {
+      "path": "src/messagemodel.h",
+      "bytes": 1099,
+      "sha256": "40d4dab9c10418bb0c1a147ff5d48302eda13ef793c1ac20781ac54402e3e844"
+    },
+    {
+      "path": "src/modelfolders.cpp",
+      "bytes": 6991,
+      "sha256": "32346d8b43a2c627c66548b3fab3592ae66753c7e4393baa52af03e74365f126"
+    },
+    {
+      "path": "src/portalfilepicker.cpp",
+      "bytes": 13470,
+      "sha256": "8c193fa7826aa908551421e4a8b7c911ea71fa2072a427769487be2913cd39be"
+    },
+    {
+      "path": "src/portalfilepicker.h",
+      "bytes": 1325,
+      "sha256": "00075b4dc924dff89118096867eb1ba5131b625c76cba5bd3ca5aefa609d9ac2"
+    },
+    {
+      "path": "src/pranklibrary.cpp",
+      "bytes": 9343,
+      "sha256": "f2f40889eb79af7e7630feab85e880de1428e599ec9f8738f6f85aa3a3190d45"
+    },
+    {
+      "path": "src/pranklibrary.h",
+      "bytes": 1603,
+      "sha256": "e9a561ece086debb94437dd07cfc0b6329de545eb22aed891f977fe2b5a9244b"
+    },
+    {
+      "path": "src/privacyguard.cpp",
+      "bytes": 523,
+      "sha256": "bb41ab4aaba9eba2f4608484d9a17792a93a0662bcccdce581b11a91500ba0db"
+    },
+    {
+      "path": "src/privacyguard.h",
+      "bytes": 127,
+      "sha256": "d46d43bcb0b48a57ba85ad4a99e7acaf4574bd6261cf133c0e1c5b14278844d3"
+    },
+    {
+      "path": "src/privatecontroller.cpp",
+      "bytes": 8797,
+      "sha256": "1b70ce63002ee0ba72934344d44febe30f4441c6c44b7af29f4ce7881890485c"
+    },
+    {
+      "path": "src/privatecontroller.h",
+      "bytes": 2509,
+      "sha256": "5e407c4d7cf7fd0b767466a6a331df7aa39db2f4729cc21d1b3a00cc2b201563"
+    },
+    {
+      "path": "src/publiccontrols.cpp",
+      "bytes": 20296,
+      "sha256": "fd928f1218b54ab70eeba431cb7e8a80b1aa9c251fc21cb3f308200e40e8b57b"
+    },
+    {
+      "path": "src/publiccontrols.h",
+      "bytes": 6582,
+      "sha256": "b2ceb2491a925040237ba2ead8fb4c61c3c19ebab2c0549ec40da9446bb49796"
+    },
+    {
+      "path": "src/publictransport.cpp",
+      "bytes": 8501,
+      "sha256": "c6eb41c11ac778db5a366d4f753d96d67e9491345111a47e022717b23dccfdfb"
+    },
+    {
+      "path": "src/publictransport.h",
+      "bytes": 1006,
+      "sha256": "ee59ea96e8d39d005df22c32435b9a073eaec32c6b68424462cbbeb58a20607e"
+    },
+    {
+      "path": "src/publicvideo.cpp",
+      "bytes": 4564,
+      "sha256": "7106b95b6b96d9fe592ead84d7850af1b3e6b1f05b9bf68999bad4f326ab0d30"
+    },
+    {
+      "path": "src/publicvideo.h",
+      "bytes": 1981,
+      "sha256": "6994aa36502469e708787f265908ffe7848b36a6ba9833fe02cc801085052771"
+    },
+    {
+      "path": "src/qmlnetworkpolicy.h",
+      "bytes": 1469,
+      "sha256": "45a08d03ecc7f0bf6c10ee44fb9afa9eb3ae366b8f0f609968c93c542611e823"
+    },
+    {
+      "path": "src/replyformat.cpp",
+      "bytes": 10333,
+      "sha256": "dc7394f60ec6c21fa1c054207ee981ca5ff23fcfe850bd16314a04e5eb20627e"
+    },
+    {
+      "path": "src/replyformat.h",
+      "bytes": 267,
+      "sha256": "dc01313727dac9bb4ceb5a75f71f953b9873aeb4c61286fbe0dfb7e0cf072965"
+    },
+    {
+      "path": "src/resources.qrc",
+      "bytes": 2296,
+      "sha256": "4ca4b33e725b56c07bda15d2e85ce8c5ef5ef0caa243fb04c9493b458f9385ac"
+    },
+    {
+      "path": "src/runtimeauth.h",
+      "bytes": 2432,
+      "sha256": "76333f44035dd4a47d7f7dac64d0c1a6a9e01854ac5d0d1e6125c97183aafc9f"
+    },
+    {
+      "path": "src/runtimepaths.h",
+      "bytes": 768,
+      "sha256": "7dd728e6ccd4e1bf7342b11d35f12de56d45a73f7951e108798ce772c9fb6816"
+    },
+    {
+      "path": "src/runtimesetup.cpp",
+      "bytes": 3519,
+      "sha256": "5660ba7256cbfe84d2aeb8ae2581d7e59634d3c234815f9cae1327c6763c65bb"
+    },
+    {
+      "path": "src/runtimesetup.h",
+      "bytes": 1982,
+      "sha256": "e7e5f3f1038f949deb0a7920809b17d5ecb068b394306e6d2fad785e8ffbf1c5"
+    },
+    {
+      "path": "src/skillcontrols.cpp",
+      "bytes": 4845,
+      "sha256": "269f8c7da1f6e4ee73f1526590fc4b48cdedd6af5db29d6619804287da27834a"
+    },
+    {
+      "path": "src/soundboard.cpp",
+      "bytes": 6809,
+      "sha256": "e917feb60c4decc62f9c9960e493c1c3c505fb7b8ac4b76d9ddd2ea95e8d261f"
+    },
+    {
+      "path": "src/soundboard.h",
+      "bytes": 2068,
+      "sha256": "fb9700d47be8a6388530c11645e795eb94ec5fc3254e58b78e59bbb9a550e47c"
+    },
+    {
+      "path": "src/theme.cpp",
+      "bytes": 9649,
+      "sha256": "784313268786c60cc296b086189efc6d58695dba2e4658b637c63b0c65e89292"
+    },
+    {
+      "path": "src/theme.h",
+      "bytes": 2030,
+      "sha256": "3d7469fa432b3f53e71aeb46d0cf939a99e8836e4be2bc6c1d9d75db6c4a85cb"
+    },
+    {
+      "path": "src/translator.cpp",
+      "bytes": 7678,
+      "sha256": "0d320261dc489bb9b380c30aabf33471ae4f543103f268d3bda7e9448a408890"
+    },
+    {
+      "path": "src/translator.h",
+      "bytes": 1972,
+      "sha256": "658729944d7ea71e65980bd41c74c24628b9c4ada7a733c17ebc78ae30eb3827"
+    },
+    {
+      "path": "src/windowtarget.h",
+      "bytes": 1161,
+      "sha256": "90f16d303b72945c0b68d719b50c791ebb8327fb1d7ed941f6f689667022185d"
+    },
+    {
+      "path": "src/workcontrols.cpp",
+      "bytes": 6530,
+      "sha256": "0b252cbbab715f8f96f855bb68e8303b4098d8191e916e5b1dbc70ab007aff49"
+    },
+    {
+      "path": "src/workspacecontrols.cpp",
+      "bytes": 6202,
+      "sha256": "b2be3eaa6ad7b3b070a2b8570b751ac725fb26dc2a254d5ba599a52232181120"
+    },
+    {
+      "path": "src/writingcontrols.cpp",
+      "bytes": 5096,
+      "sha256": "bcd7a9e38c107176b1a41b232c65e2f292d639bc02b4ebbc763ff28b650d3adc"
+    },
+    {
+      "path": "src/writingcontrols.h",
+      "bytes": 1371,
+      "sha256": "a06e579f1453476eafc7820fb7bf76c0be6cc89b7bba17c893464ae565eea41c"
+    },
+    {
+      "path": "tests/release_inputs_tests.py",
+      "bytes": 5005,
+      "sha256": "438c87ac5bb0a807532bb5c29a9cece91c99683f5d3dac2a273136e77e3e10f3"
+    },
+    {
+      "path": "tests/release_transport_tests.cpp",
+      "bytes": 69588,
+      "sha256": "af02bf5198a29137d8695804b75e0d7f92cbd06c008867e724c5d1292e1b6557"
+    }
+  ]
+}

@@ -38,7 +38,9 @@ def info(db,room):
     return dict(limits=health.settings(db,room),enabled=bool(config[0]) if config else True,maxturns=config[1] if config else 3,
                 existing=[m["route"] for m in linked],names=[m["label"] for m in linked],participant_names=[m["label"] for m in participants(db,room)],providers=[m[0] for m in members],activity=[dict(row) for row in last],refresh=refresh_seconds(db))
 
-def configure(db,state,room,data,new=False):
+def configure(db,state,room,data,new=False,visitor=None):
+    import visitors
+    if not new:visitors.check_access(db,room)
     linked=data.get("existing",[] if new else [m["route"] for m in directory.connections(db,room)])
     selected=data["providers"]
     if not isinstance(selected,list) or any(p not in PROVIDERS for p in selected) or len(set(selected))!=len(selected):
@@ -50,12 +52,20 @@ def configure(db,state,room,data,new=False):
     with ExitStack() as rollback:
         with db:
             db.execute("BEGIN IMMEDIATE")
+            if not new:visitors.check_access(db,room)
+            if visitor:
+                for source in visitor['sources']:
+                    if not db.execute('SELECT 1 FROM rooms WHERE id=?',(source,)).fetchone():
+                        raise ValueError('A source group no longer exists')
             if new:
                 name=data['name'].strip()
                 if not name or len(name)>80 or not (selected or linked): raise ValueError("Name the chat and choose at least one AI")
                 room=uuid.uuid4().hex
                 db.execute("INSERT INTO rooms VALUES(?,?)",(room,name))
                 db.execute("INSERT INTO members VALUES(?,?,?,1,NULL)",(room,*identity.owner(db)))
+                if visitor:
+                    visitors.setup(db)
+                    db.execute('INSERT INTO visitor_rooms VALUES(?,?,?,NULL)',(room,json.dumps(visitor['sources']),visitor['expires']))
             elif not db.execute("SELECT 1 FROM rooms WHERE id=?",(room,)).fetchone(): raise ValueError("Unknown group")
             removed=directory.sync(db,state,room,linked,rollback)
             for provider,label in PROVIDERS.items():

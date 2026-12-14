@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """See Hive the way a new person does, on this screen, without touching your own Hive.
 
-    bin/try-fresh [PACKAGE.pkg.tar.zst] [--keep FOLDER] [--bare] [--software]
+    bin/try-fresh [PACKAGE.pkg.tar.zst] [--keep FOLDER] [--bare] [--software] [--local-servers]
+                  [--model-folder FOLDER [--llama-server PATH]]
 
 Opens a built package in a sandbox (bubblewrap): the package's files in place under /usr, an empty home,
 another user name, no network. Your own Hive, its projects and your assistants cannot be seen or changed
@@ -11,7 +12,15 @@ Assistants installed on this computer for everyone (under /usr) are hidden in th
 One assistant is there to be found, as on most people's computers: a stand-in program with a chat called
 "Garden planner". It answers a request with one fixed line; no AI runs. --bare leaves it out, to see a
 computer with no assistant at all. --keep FOLDER uses that folder as the home and keeps it, so a second
-start shows a Hive that is already set up. --software draws without the graphics card.
+start shows a Hive that is already set up. --software draws without the graphics card. --local-servers lets
+the sandbox reach programs on this computer (and the network), so Stinger can be connected to a model server
+you already run here; without it nothing in there can reach anything.
+
+--model-folder FOLDER lets the sandbox see one folder of GGUF model files, read-only, as /models: in Stinger, type
+/models into "Or enter the full folder path" (there is no file chooser in here). llama-server (from llama.cpp) is
+put on the sandbox's PATH the way an installed one would be: --llama-server PATH, else the one this computer finds.
+Its own folder and the libraries it loads from outside /usr are seen read-only too. The model runs on the CPU only
+(CUDA_VISIBLE_DEVICES is empty), so a graphics card in use stays untouched.
 
 Not the same as a real install: links do not open a browser in here, and nothing is started at login.
 """
@@ -50,6 +59,30 @@ def screen(inside):
     sys.exit("No screen to open the window on (neither WAYLAND_DISPLAY nor DISPLAY is set).")
 
 
+def llama_binds(program):
+    """bwrap arguments that make one llama-server runnable inside, read-only, at the same paths as here: its own folder
+    (for the libraries beside it) and the folders of the other libraries it loads from outside /usr. Plus its place on PATH."""
+    real = Path(program).resolve()
+    if not real.is_file() or not os.access(real, os.X_OK):
+        sys.exit(f"llama-server not found or not a program: {program}")
+    found = subprocess.run(["ldd", str(real)], capture_output=True, text=True).stdout
+    missing = [line.split()[0] for line in found.splitlines() if "not found" in line]
+    if missing:
+        sys.exit(f"{real} cannot start here either; missing libraries: {', '.join(missing)}")
+    folders = {real.parent}
+    for line in found.splitlines():
+        parts = line.split("=>")
+        if len(parts) == 2 and parts[1].strip().startswith("/"):
+            named = Path(parts[1].split("(")[0].strip())
+            for library in (named, named.resolve()):       # the folder as the loader names it (often a link) and where it really is
+                if not str(library).startswith("/usr/"):
+                    folders.add(library.parent)
+    binds = []
+    for folder in sorted(folders):
+        binds += ["--ro-bind", str(folder), str(folder)]
+    return binds + ["--symlink", str(real), "/preview/bin/llama-server"]
+
+
 def main():
     arguments = sys.argv[1:]
     if "-h" in arguments or "--help" in arguments:
@@ -58,11 +91,31 @@ def main():
     if "--keep" in arguments:
         keep = Path(arguments.pop(arguments.index("--keep") + 1)).resolve()
         arguments.remove("--keep")
-    bare, software = "--bare" in arguments, "--software" in arguments
-    arguments = [a for a in arguments if a not in ("--bare", "--software")]
+    models = llama = None
+    for option in ("--model-folder", "--llama-server"):
+        if option in arguments:
+            at = arguments.index(option)
+            if at + 1 >= len(arguments):
+                sys.exit(f"{option} needs a value.")
+            value = arguments[at + 1]
+            del arguments[at:at + 2]
+            if option == "--model-folder":
+                models = Path(value).expanduser().resolve()
+                if not models.is_dir():
+                    sys.exit(f"--model-folder: {value} is not a folder.")
+            else:
+                llama = value
+    if llama and not models:
+        sys.exit("--llama-server goes with --model-folder.")
+    if models and not llama:
+        llama = shutil.which("llama-server")
+        if not llama:
+            sys.exit("--model-folder needs llama-server: this computer has none on its PATH, so give --llama-server PATH.")
+    bare, software, servers = "--bare" in arguments, "--software" in arguments, "--local-servers" in arguments
+    arguments = [a for a in arguments if a not in ("--bare", "--software", "--local-servers")]
     packages = [Path(arguments[0])] if arguments else sorted((ROOT / "pkgbuild").glob("hive-*.pkg.tar.zst"), key=lambda p: p.stat().st_mtime)
     if not packages or not packages[-1].exists():
-        sys.exit("No package found. Build one first: cd pkgbuild && makepkg -f")
+        sys.exit("No package found. Build one first: bin/package")
     package = packages[-1]
     if keep and (keep == Path.home() or keep in Path.home().parents or keep in ROOT.parents or keep == ROOT):
         sys.exit("--keep needs a folder of its own, not your home folder or this one.")
@@ -83,7 +136,11 @@ def main():
         home.mkdir(parents=True, exist_ok=True)
         subprocess.run(["tar", "-C", str(unpacked), "-xf", str(package)], check=True)
         env.update(HOME="/home/newuser", USER="newuser", PATH="/preview/bin:/usr/bin", LANG="C.UTF-8", XDG_RUNTIME_DIR=inside)
-        sandbox = ["bwrap", "--unshare-all", "--die-with-parent", "--clearenv",
+        model_binds = []
+        if models:
+            model_binds = ["--ro-bind", str(models), "/models", *llama_binds(llama)]
+            env["CUDA_VISIBLE_DEVICES"] = ""            # the model runs on the CPU; a graphics card in use is left alone
+        sandbox = ["bwrap", "--unshare-all", *(["--share-net"] if servers else []), "--die-with-parent", "--clearenv",
                    "--overlay-src", "/usr", "--overlay-src", str(unpacked / "usr"), "--ro-overlay", "/usr",
                    "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--symlink", "usr/bin", "/bin", "--symlink", "usr/bin", "/sbin",
                    "--ro-bind", "/etc", "/etc", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/home",
@@ -91,11 +148,15 @@ def main():
                    "--bind", str(home), "/home/newuser", "--dir", "/preview/bin",
                    "--ro-bind", str(ROOT / "tests/fresh_preview.py"), "/preview/start",
                    "--ro-bind", str(ROOT / "tests/fresh_preview.py"), "/preview/bin/systemctl",
-                   "--ro-bind", str(ROOT / "tests/standin_assistant.py"), "/preview/standin_assistant.py"]
+                   "--ro-bind", str(ROOT / "tests/standin_assistant.py"), "/preview/standin_assistant.py", *model_binds]
         for name, value in env.items():
             sandbox += ["--setenv", name, value]
         sandbox += ["--chdir", "/home/newuser", "/usr/bin/python3", "-I", "/preview/start", *(["--bare"] if bare else [])]
         print(f"Opening {package.name} as a new person would see it. Close the window to end.")
+        if servers:
+            print("This time the sandbox can reach programs on this computer and the network: connect Stinger to your own model server if you like.")
+        if models:
+            print(f"Stinger can use the models in {models}: in Stinger, type /models into 'Or enter the full folder path'. They run on the CPU.")
         print("In here: " + ("no AI assistant is installed." if bare else 'one stand-in assistant with a chat called "Garden planner" (fixed answers, no AI).'))
         done = subprocess.run(sandbox)
         print(f"The pretend home is kept in {home}" if keep else "The pretend home is deleted.")

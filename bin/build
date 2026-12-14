@@ -3,5 +3,11 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 mkdir -p "$root/build"
 cd "$root/build"
-qmake6 "$root/hive.pro"
+# makepkg hands its hardening flags over in CXXFLAGS and LDFLAGS; qmake does not pick those up by itself.
+qmake6 "$root/hive.pro" "QMAKE_CXXFLAGS+=${CXXFLAGS:-}" "QMAKE_LFLAGS+=${LDFLAGS:-}"
 make -j4
+# Stinger's window and Hive page, when this folder carries them (the public source does, in stinger/window).
+if [ -f "$root/stinger/window/CMakeLists.txt" ]; then
+    cmake -S "$root/stinger/window" -B "$root/build/stinger" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DSTINGER_RELEASE=ON -DBUILD_TESTING=OFF
+    cmake --build "$root/build/stinger" -j4
+fi

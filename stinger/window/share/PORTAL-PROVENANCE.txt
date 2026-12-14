@@ -1,0 +1,2 @@
+Portal picker derived from https://github.com/omacom/omacut at d222d31079f3dc28052739dc248fc044237b6880
+Open dialog adapted for public attachments; unused video-open helpers removed and request tokens renamed. MIT license retained.

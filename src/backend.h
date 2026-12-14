@@ -4,13 +4,21 @@
 #include <QProcess>
 #include <QHash>
 #include <QFileSystemWatcher>
+#include <QPointer>
+#include <QStringList>
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString optionalPanel READ optionalPanel CONSTANT)
+    Q_PROPERTY(bool stingerWindow READ stingerWindow CONSTANT)
     Q_PROPERTY(QString voiceState READ voiceState NOTIFY voiceChanged)
+    Q_PROPERTY(bool spellReady READ spellReady NOTIFY spellChanged)
+    Q_PROPERTY(bool spelling READ spelling WRITE setSpelling NOTIFY spellChanged)
+    Q_PROPERTY(QString spellLanguage READ spellLanguage NOTIFY spellChanged)
 public:
     using QObject::QObject;
     QString optionalPanel() const;
+    bool stingerWindow() const;
+    Q_INVOKABLE bool openStingerWindow();
     ~Backend();
     QString voiceState() const {return speechState;}
     Q_INVOKABLE void startVoice(int pauseSeconds=2);
@@ -35,11 +43,24 @@ public:
     Q_INVOKABLE void watchBoard(const QString &database);
     // Tell the window when the person uses it (pointer or keys), so decorative motion can rest when nobody is there.
     Q_INVOKABLE void watchInput();
+    // Files or a picture on the clipboard, as paths that can be attached. A picture is saved first. Empty when the clipboard holds words.
+    Q_INVOKABLE QStringList clipboardFiles();
+    // Spelling. Unknown words in a text box are underlined; the word under a position can be asked about, replaced by the window, or learned.
+    Q_INVOKABLE void spellCheck(QObject *textDocument);
+    Q_INVOKABLE void caretMoved(QObject *textDocument,int position);
+    Q_INVOKABLE QVariantMap wordAt(QObject *textDocument,int position);
+    Q_INVOKABLE void learnWord(const QString &word);
+    Q_INVOKABLE void setSpelling(bool on);
+    bool spellReady();
+    bool spelling() const;
+    QString spellLanguage();
 signals:
+    void spellChanged();
     void voiceChanged();
     void voiceTiming(double seconds,double remaining);
     void voiceText(QString text);
     void voiceError(QString text);
+    void stingerWindowFailed();
     void result(QString tag,QString json);
     void navigate(QString room,QString view,QString chat);
     void filesSelected(QStringList paths);
@@ -59,4 +80,9 @@ private:
     void rewatch();
     bool watchingInput=false;
     qint64 lastInput=0;
+    struct Speller;
+    Speller *speller=nullptr;
+    bool spellerTried=false;
+    Speller *words();
+    QList<QPointer<QObject>> marked;
 };

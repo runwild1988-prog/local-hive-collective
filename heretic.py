@@ -29,7 +29,7 @@ def api(method, path, body=None, raw=False):
 def owns(chat):
     if not isinstance(chat,str) or not re.fullmatch(r'ses[a-zA-Z0-9_-]+',chat):raise ValueError('Choose a Heretic chat first.')
     info=api('GET','/api/session/'+chat)
-    if not info.get('metadata',{}).get('hiveHeretic'):raise ValueError('This is not a Heretic chat. Existing CCW chats are left unchanged.')
+    if not info.get('metadata',{}).get('hiveHeretic'):raise ValueError('This is not a Heretic chat. Other chats are left unchanged.')
     return info
 
 def models():

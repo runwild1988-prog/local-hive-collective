@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """Prove a built Hive package on a computer that has never seen Hive, without admin rights.
 
-    bin/prove-package [PACKAGE.pkg.tar.zst] [--keep FOLDER]
+    bin/prove-package [PACKAGE.pkg.tar.zst] [--keep FOLDER] [--source FOLDER] [--expect-stinger]
 
 Unpacks the package, then runs it in a sandbox (bubblewrap): the package's files in place under /usr,
 an empty home, another user name, no network. Inside, tests/package_proof.py walks from first start to a
 first answered request, with a stand-in program in place of an AI assistant. Also scans the package for
-anything belonging to the computer it was built on.
+anything belonging to the computer it was built on. A package that carries Stinger gets a second walk
+(tests/stinger_proof.py): another empty home, a stand-in model server, and a watcher for outside connections.
 
 Not covered here, by design: a real assistant, systemd starting the units itself, and pacman install,
 upgrade and removal. Screenshots and service logs go to FOLDER (default: a temporary folder, printed).
 """
+import gzip
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -23,10 +26,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-# Assistants' own programs and app shortcuts. A computer used for development often has them installed for
-# everyone, under /usr, which the sandbox shares.
-ASSISTANTS = ("/usr/bin/claude", "/usr/bin/codex", "/usr/bin/grok", "/usr/bin/opencode", "/usr/lib/chatgpt/resources/codex", "/usr/share/applications/chatgpt.desktop",
-              "/usr/share/applications/grok-bot.desktop", "/usr/share/applications/OpenRouter-Harness.desktop")
+# Assistants' own programs. A computer used for development often has them installed for everyone, under /usr,
+# which the sandbox shares.
+ASSISTANTS = ("/usr/bin/claude", "/usr/bin/codex", "/usr/bin/grok", "/usr/bin/opencode", "/usr/lib/chatgpt/resources/codex")
 
 
 def no_assistants():
@@ -34,84 +36,248 @@ def no_assistants():
     return [word for path in ASSISTANTS if Path(path).is_file() for word in ("--ro-bind", "/dev/null", path)]
 
 
+LOOKUP_FAILED = []   # why this computer's owner name could not be found, when that happened
+
+
 def private_words():
-    """Things of this computer and its owner that must never be inside a package."""
-    words = {str(Path.home()), os.environ.get("USER", "")}
+    """Things of this computer and its owner that must never be inside a package: home folder, user, PC name, owner."""
+    words = {str(Path.home()), os.environ.get("USER", ""), Path.home().name, socket.gethostname()}
     try:  # the owner's display name, when this computer has a Hive of its own
-        done = subprocess.run([sys.executable, str(ROOT / "bridge.py")], input='{"op":"context"}', capture_output=True, text=True, timeout=30)
+        done = subprocess.run([sys.executable, "-B", str(ROOT / "bridge.py")], input='{"op":"context"}', capture_output=True, text=True, timeout=30)
         words.add(json.loads(done.stdout).get("owner", ""))
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as problem:
+        if not LOOKUP_FAILED:
+            LOOKUP_FAILED.append(type(problem).__name__)
     return {w for w in words if len(w) >= 3}
 
 
+# Addresses that only mean something on one network: home and office ranges, and the range private networks
+# between a person's own devices use. Names that only resolve there: such a network's own names, and a
+# computer's name on its home network when written as part of an address.
+ADDRESS = re.compile(rb"(?<![\d.])(?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}(?![\d.])")
+NETWORK_NAME = re.compile(rb"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.ts\.net\b|(?:(?<=//)|(?<=@))[A-Za-z0-9-]+\.local\b")
+IDENTITY = re.compile(rb"\bchat-[0-9a-f]{24}\b|\bprofile-[0-9a-f]{32}\b")
+MAIL = re.compile(rb"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# Addresses that are nobody's: made for examples, or a service's own no-reply address.
+NOBODY = (b".invalid", b".example", b".test", b"@example.com", b"@example.org", b"@example.net", b"@.host", b"@users.noreply.github.com", b"@noreply.anthropic.com")
+
+
+def readable(path):
+    """(text to search, kind). A compiled program or a picture is searched only in its runs of readable letters,
+    where a name or a folder would stand; the rest of it is numbers that mean nothing."""
+    data = path.read_bytes()
+    if path.name == ".MTREE":
+        try:
+            data = gzip.decompress(data)
+        except OSError:
+            pass
+    if data[:4] == b"\x7fELF" or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:4] == b"\x28\xb5\x2f\xfd":
+        return b"\n".join(re.findall(rb"[\x20-\x7e]{8,}", data)), "compiled"
+    return data, "text"
+
+
 def scan(unpacked):
-    """Files in the package that name this computer, a private network address or a chat identity."""
+    """Files that name this computer or its owner, a private network address or name, a chat identity or somebody's e-mail address.
+
+    Every file is read, the hidden ones too (a package's own records of how it was built are hidden files).
+    Names are matched in any letter case. What the scan cannot see: text a program keeps compressed inside itself
+    (Hive's own pages); the same scan over the source, where those pages are plain files, covers that.
+    """
     words = private_words()
-    address = re.compile(rb"\b(?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b")
-    identity = re.compile(rb"\bchat-[0-9a-f]{24}\b|\bprofile-[0-9a-f]{32}\b")
-    hits = []
-    for path in sorted(p for p in unpacked.rglob("*") if p.is_file() and not p.name.startswith(".")):
-        data = path.read_bytes()
-        name = str(path.relative_to(unpacked))
+    hits = ["this computer's Hive could not be asked for its owner's name (" + LOOKUP_FAILED[0] + "): the scan may miss it"] if LOOKUP_FAILED else []
+    for path in sorted(p for p in unpacked.rglob("*") if p.is_file() and not p.is_symlink()):
+        data, kind = readable(path)
+        name, low = str(path.relative_to(unpacked)), data.lower()
         for word in words:
-            if re.search(rb"(?<![A-Za-z])" + re.escape(word.encode()) + rb"(?![A-Za-z])", data):
-                hits.append(name + ": this computer's " + ("home folder" if "/" in word else "user or owner name"))
-        if not path.suffix == "" or name.startswith("usr/share"):  # the compiled program holds version numbers that look like addresses
-            hits += [name + ": private address " + m.decode() for m in set(address.findall(data))]
-        hits += [name + ": chat identity" for _ in identity.findall(data)[:1]]
-    return hits
+            if re.search(rb"(?<![a-z])" + re.escape(word.lower().encode()) + rb"(?![a-z])", low):
+                hits.append(name + ": this computer's " + ("home folder" if "/" in word else "user, owner or PC name"))
+        hits += [name + ": chat identity" for _ in IDENTITY.findall(data)[:1]]
+        hits += [name + ": a network's own name " + m.decode() for m in set(NETWORK_NAME.findall(data)) if b".example." not in m and not m.startswith(b"example.")]
+        if kind == "text":   # a compiled program holds version numbers that look like addresses, and letters that look like e-mail
+            hits += [name + ": private address " + m.decode() for m in set(ADDRESS.findall(data))]
+            hits += [name + ": e-mail address " + m.decode() for m in set(MAIL.findall(data)) if not m.lower().endswith(NOBODY)]
+    return sorted(set(hits))
+
+
+def owner_of(path, known={}):
+    """The installed package a file on this computer belongs to ('' if none)."""
+    if path not in known:
+        done = subprocess.run(["pacman", "-Qqo", path], capture_output=True, text=True)
+        known[path] = done.stdout.split()[0] if done.returncode == 0 and done.stdout.split() else ""
+    return known[path]
+
+
+def undeclared(unpacked, source=None):
+    """What the package's programs load that no declared dependency brings.
+
+    The sandbox below lays the package over this computer's /usr, so a missing dependency would go unnoticed there.
+    This reads it off the package instead: every library its programs link to, and (with the source at hand)
+    every Qt Quick module its pages import, must belong to a package in the dependencies or to something those need.
+    """
+    info = (unpacked / ".PKGINFO").read_text() if (unpacked / ".PKGINFO").is_file() else ""
+    depends = [re.split(r"[<>=]", line.split("=", 1)[1].strip())[0] for line in info.splitlines() if line.startswith("depend =")]
+    if not depends or not shutil.which("pactree"):
+        return ["the dependency list could not be read (needs the package's .PKGINFO and pactree from pacman-contrib)"]
+    closure, problems = set(), []
+    for name in depends:
+        done = subprocess.run(["pactree", "-u", "-l", name], capture_output=True, text=True)
+        if done.returncode:
+            # Not installed on this computer. It can then be the owner of nothing found below, so every library that is
+            # found is still checked against the other dependencies; a name that pacman cannot resolve to any package
+            # (as itself or as something another package provides) is a fault.
+            if subprocess.run(["pacman", "-Sp", "--print-format", "%n", name], capture_output=True).returncode:
+                problems.append(f"{name} is a dependency, but it is not installed here and pacman knows no package of that name")
+            continue
+        closure |= {re.split(r"[<>=]", word)[0] for word in done.stdout.split()}
+    for path in sorted(p for p in unpacked.rglob("*") if p.is_file() and not p.is_symlink() and p.read_bytes()[:4] == b"\x7fELF"):
+        linked = subprocess.run(["ldd", str(path)], capture_output=True, text=True)
+        if "not a dynamic executable" in linked.stdout + linked.stderr:
+            continue   # it loads nothing
+        if linked.returncode:
+            problems.append(f"{path.relative_to(unpacked)} could not be checked: ldd failed ({(linked.stderr or linked.stdout).strip()[-160:]})")
+            continue
+        for line in linked.stdout.splitlines():
+            if "not found" in line:
+                # No file on this computer answers that name, so no dependency can be shown to bring it.
+                problems.append(f"{path.relative_to(unpacked)} needs {line.split()[0]}, which is not on this computer, so no dependency is known to bring it")
+                continue
+            found = re.search(r"=> (/\S+)", line)
+            if not found:
+                continue
+            owner = owner_of(found.group(1))
+            if not owner:
+                # A file no package owns: fine when it is the package's own, otherwise nothing a new computer would have.
+                if not Path(found.group(1)).resolve().is_relative_to(unpacked.resolve()):
+                    problems.append(f"{path.relative_to(unpacked)} needs {found.group(1)}, which no installed package owns, so no dependency brings it")
+            elif owner not in closure:
+                problems.append(f"{path.relative_to(unpacked)} needs {Path(found.group(1)).name} from {owner}, which is not a dependency")
+    if source:
+        pages = [p for p in Path(source).rglob("*.qml") if "tests" not in p.relative_to(source).parts]
+        for page in pages:
+            for module in set(re.findall(r"^\s*import\s+(Qt[A-Za-z0-9.]*)", page.read_text(errors="replace"), re.M)):
+                folder = "/usr/lib/qt6/qml/" + module.replace(".", "/")
+                owner = owner_of(folder + "/qmldir")
+                if owner not in closure:
+                    problems.append(f"{page.relative_to(source)} imports {module} from {owner or 'a package that is not installed here'}, which is not a dependency")
+        pictures = [p for p in Path(source).rglob("*.svg") if "tests" not in p.relative_to(source).parts and "docs" not in p.relative_to(source).parts]
+        if pictures and "qt6-svg" not in closure:
+            problems.append(f"{pictures[0].relative_to(source)} is an SVG picture; showing it needs qt6-svg, which is not a dependency")
+    return sorted(set(problems))
+
+
+def read_checks(output, results, prefix=""):
+    """Take the walk's JSON lines into the results; returns the files it says were kept."""
+    kept = []
+    for line in output.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        kept = item.get("kept", kept)
+        if "check" in item:
+            results.append(dict(item, check=prefix + item["check"]))
+    return kept
 
 
 def main():
     arguments = sys.argv[1:]
-    keep = None
+    keep = source = None
     if "--keep" in arguments:
         keep = Path(arguments.pop(arguments.index("--keep") + 1)).resolve()
         arguments.remove("--keep")
+    if "--source" in arguments:   # the source the package was built from, for what only the source shows
+        source = Path(arguments.pop(arguments.index("--source") + 1)).resolve()
+        arguments.remove("--source")
+    expect_stinger = "--expect-stinger" in arguments   # a release carries Stinger: without it the proof fails instead of skipping
+    arguments = [a for a in arguments if a != "--expect-stinger"]
     packages = [Path(arguments[0])] if arguments else sorted((ROOT / "pkgbuild").glob("hive-*.pkg.tar.zst"), key=lambda p: p.stat().st_mtime)
     if not packages or not packages[-1].exists():
-        sys.exit("No package found. Build one first: cd pkgbuild && makepkg -f")
+        sys.exit("No package found. Build one first: bin/package")
     package = packages[-1]
     if not shutil.which("bwrap") or "--overlay-src" not in subprocess.run(["bwrap", "--help"], capture_output=True, text=True).stdout:
         sys.exit("This check needs bubblewrap 0.11 or newer (the bwrap command).")
     out = keep or Path(tempfile.mkdtemp(prefix="hive-proof-"))
     out.mkdir(parents=True, exist_ok=True)
+    for old in ("hive-reached.log", "stinger-reached.log"):
+        (out / old).unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="hive-proof-") as work:
         work = Path(work)
-        unpacked, home = work / "package", work / "home"
-        unpacked.mkdir()
-        home.mkdir()
+        unpacked, home, home2, watcher = work / "package", work / "home", work / "home2", work / "netwatch.so"
+        for folder in (unpacked, home, home2):
+            folder.mkdir()
         subprocess.run(["tar", "-C", str(unpacked), "-xf", str(package)], check=True)
         print(f"Package: {package.name}  ({sum(1 for p in unpacked.rglob('*') if p.is_file())} files)")
         leaks = scan(unpacked)
         results = [dict(check="package holds nothing of the computer it was built on", ok=not leaks, detail="; ".join(leaks[:8]))]
-        sandbox = ["bwrap", "--unshare-all", "--die-with-parent", "--clearenv",
-                   "--overlay-src", "/usr", "--overlay-src", str(unpacked / "usr"), "--ro-overlay", "/usr",
-                   "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--symlink", "usr/bin", "/bin", "--symlink", "usr/bin", "/sbin",
-                   "--ro-bind", "/etc", "/etc", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/home",
-                   *no_assistants(), "--bind", str(home), "/home/newuser", "--dir", "/proof",
-                   "--ro-bind", str(ROOT / "tests/package_proof.py"), "/proof/package_proof.py",
-                   "--ro-bind", str(ROOT / "tests/standin_assistant.py"), "/proof/standin_assistant.py",
-                   "--bind", str(out), "/proof/out",
-                   "--setenv", "HOME", "/home/newuser", "--setenv", "USER", "newuser", "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8",
-                   "--chdir", "/home/newuser", "/usr/bin/python3", "-I", "/proof/package_proof.py"]
-        run = subprocess.run(sandbox, capture_output=True, text=True, timeout=600)
-        kept = []
-        for line in run.stdout.splitlines():
-            try:
-                item = json.loads(line)
-            except ValueError:
-                continue
-            kept = item.get("kept", kept)
-            if "check" in item:
-                results.append(item)
-        # The new person's data must not carry anything of this computer either.
+        record = (unpacked / ".BUILDINFO").read_text(errors="replace") if (unpacked / ".BUILDINFO").is_file() else ""
+        listed = sum(1 for line in record.splitlines() if line.startswith("installed ="))
+        results.append(dict(check="the package's build record does not list what else is installed on the build computer", ok=not listed,
+                            detail=f"{listed} installed packages are listed in .BUILDINFO; build with bin/package"))
+        missing = undeclared(unpacked, source)
+        results.append(dict(check="everything its programs load comes with a declared dependency" + ("" if source else " (libraries only: no source given)"),
+                            ok=not missing, detail="; ".join(missing[:6])))
+        has_stinger = (unpacked / "usr/share/hive/stinger/runtime").is_dir()
+        if expect_stinger:
+            parts = ("usr/bin/stinger", "usr/lib/hive/stinger/HivePanel.qml", "usr/share/hive/stinger/runtime/run.py")
+            results.append(dict(check="the package carries Stinger: window, page and runtime", ok=all((unpacked / part).is_file() for part in parts),
+                                detail="missing: " + ", ".join(part for part in parts if not (unpacked / part).is_file())))
+        built = shutil.which("cc") and subprocess.run(["cc", "-shared", "-fPIC", "-O2", "-o", str(watcher), str(ROOT / "tests/netwatch.c"), "-ldl"], capture_output=True).returncode == 0
+        results.append(dict(check="the watcher for outside connections could be built", ok=bool(built), detail="needs a C compiler (cc)"))
+        # A made-up computer: its own name, one made-up person in its user list, nothing of this computer's.
+        (work / "passwd").write_text(f"root:x:0:0::/root:/usr/bin/nologin\nnewuser:x:{os.getuid()}:{os.getgid()}:New Person:/home/newuser:/bin/sh\n")
+        (work / "group").write_text(f"root:x:0:\nnewuser:x:{os.getgid()}:\n")
+        (work / "hostname").write_text("proofpc\n")
+        (work / "hosts").write_text("127.0.0.1 localhost proofpc\n::1 localhost\n")
+        (work / "machine-id").write_text("0" * 31 + "1\n")
+        computer = ["bwrap", "--unshare-all", "--die-with-parent", "--clearenv", "--hostname", "proofpc",
+                    "--overlay-src", "/usr", "--overlay-src", str(unpacked / "usr"), "--ro-overlay", "/usr",
+                    "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--symlink", "usr/bin", "/bin", "--symlink", "usr/bin", "/sbin",
+                    "--ro-bind", "/etc", "/etc", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/home", *no_assistants()]
+        for name in ("passwd", "group", "hostname", "hosts", "machine-id"):
+            if Path("/etc", name).exists():
+                computer += ["--ro-bind", str(work / name), "/etc/" + name]
+        # The package's own folders hold the package's files and nothing this computer may have there from an install of its own.
+        for folder in ("usr/lib/hive", "usr/share/hive"):
+            if (unpacked / folder).is_dir():
+                computer += ["--ro-bind", str(unpacked / folder), "/" + folder]
+            elif Path("/", folder).is_dir():
+                computer += ["--tmpfs", "/" + folder]
+        for program in ("usr/bin/hive", "usr/bin/stinger"):
+            if not (unpacked / program).is_file() and Path("/", program).exists():
+                computer += ["--ro-bind", "/dev/null", "/" + program]
+        person = ["--setenv", "HOME", "/home/newuser", "--setenv", "USER", "newuser", "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8", "--chdir", "/home/newuser"]
+        proof = ["--dir", "/proof", "--bind", str(out), "/proof/out"] + (["--ro-bind", str(watcher), "/proof/netwatch.so"] if built else [])
+        for name in ("package_proof.py", "standin_assistant.py", "stinger_proof.py", "standin_model.py"):
+            proof += ["--ro-bind", str(ROOT / "tests" / name), "/proof/" + name]
         words = private_words()
+
+        run = subprocess.run(computer + ["--bind", str(home), "/home/newuser"] + proof + person + ["/usr/bin/python3", "-I", "/proof/package_proof.py"],
+                             capture_output=True, text=True, timeout=900)
+        before = len(results)
+        kept = read_checks(run.stdout, results)
+        # The new person's data must not carry anything of this computer either.
         carried = [f for f in kept if (home / f).is_file() and any(w.encode() in (home / f).read_bytes() for w in words)]
         results.append(dict(check="the new person's data holds nothing of the build computer", ok=bool(kept) and not carried, detail=carried or ("nothing was kept" if not kept else "")))
-        if run.returncode not in (0, 1) or len(results) < 10:
+        if built:
+            reached = (out / "hive-reached.log").read_text().splitlines() if (out / "hive-reached.log").exists() else []
+            results.append(dict(check="Hive, its services, the Stinger page and window reached for nothing beyond this computer", ok=not reached, detail="; ".join(sorted(set(reached))[:8])))
+        if run.returncode not in (0, 1) or len(results) - before < 10:
             results.append(dict(check="the walk-through ran to the end", ok=False, detail=(run.stderr or run.stdout)[-600:]))
+
+        # Stinger's runtime: a second new person, a second empty home, a stand-in model server, and the watcher again.
+        if has_stinger:
+            walk = subprocess.run(computer + ["--bind", str(home2), "/home/newuser"] + proof + person
+                                  + ["/usr/bin/python3", "-I", "/proof/stinger_proof.py", "--out", "/proof/out"] + (["--netwatch", "/proof/netwatch.so"] if built else []),
+                                  capture_output=True, text=True, timeout=900)
+            before = len(results)
+            kept2 = read_checks(walk.stdout, results, "Stinger: ")
+            carried = [f for f in kept2 if (home2 / f).is_file() and any(w.encode() in (home2 / f).read_bytes() for w in words)]
+            results.append(dict(check="Stinger: the new person's data holds nothing of the build computer", ok=bool(kept2) and not carried, detail=carried or ("nothing was kept" if not kept2 else "")))
+            sent = (out / "stinger-model-requests.jsonl").read_bytes().lower() if (out / "stinger-model-requests.jsonl").exists() else b""
+            named = sorted(w for w in words if w.lower().encode() in sent)
+            results.append(dict(check="Stinger: what the model was sent names nothing of the build computer", ok=bool(sent) and not named, detail=named or "nothing was sent"))
+            if walk.returncode not in (0, 1) or len(results) - before < 40:
+                results.append(dict(check="Stinger: the walk-through ran to the end", ok=False, detail=(walk.stderr or walk.stdout)[-600:]))
     bad = [r for r in results if not r["ok"]]
     for r in results:
         print(("  ok    " if r["ok"] else "  FAIL  ") + r["check"] + ("" if r["ok"] or not r["detail"] else "\n          " + str(r["detail"])))

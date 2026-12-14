@@ -1,4 +1,11 @@
 #include <QScopeGuard>
+#include <QClipboard>
+#include <QMimeData>
+#include <QImage>
+#include <QQuickTextDocument>
+#include <QTextDocument>
+#include <QTextBlock>
+#include <QTextLayout>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QtTest>
@@ -87,6 +94,223 @@ private slots:
   auto looked=[&]{QFile log(tmp.filePath("requests"));return log.open(QIODevice::ReadOnly) && log.readAll().contains("summary");};
   QTRY_VERIFY_WITH_TIMEOUT(looked(),3000);
  }
+ void anInvitationIsCopiedByHiveItself(){
+  // The board hands the invitation's words back; Hive puts them on the clipboard without any clipboard program.
+  Backend b;b.saveDraft("test","",{});QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","test");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QTRY_COMPARE(w->property("roomId").toString(),QString("test"));QTRY_VERIFY(!w->property("busy").toBool());
+  QGuiApplication::clipboard()->setText("something else");
+  QVariant sent;const QVariant extra=QVariantMap{{"value","Demo chat"}};QMetaObject::invokeMethod(w,"command",Q_RETURN_ARG(QVariant,sent),Q_ARG(QVariant,QString("invite")),Q_ARG(QVariant,extra),Q_ARG(QVariant,QString("test")));
+  QTRY_COMPARE(QGuiApplication::clipboard()->text(),QString("Invitation for Demo chat"));
+  QTRY_COMPARE(w->property("notice").toString(),QString("Invitation copied. Paste it into that chat."));
+ }
+ void pastingWordsIntoTheMessageBox(){
+  Backend b;b.saveDraft("test","",{});QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","test");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QTRY_COMPARE(w->property("roomId").toString(),QString("test"));
+  auto composer=w->findChild<QQuickItem*>("composer");QVERIFY(composer);QTRY_VERIFY(composer->width()>100);
+  QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,composer->mapToScene(QPointF(20,20)).toPoint());QTRY_VERIFY(composer->hasActiveFocus());
+  QGuiApplication::clipboard()->setText("pasted words");
+  QTest::keyClick(w,Qt::Key_V,Qt::ControlModifier);QCOMPARE(composer->property("text").toString(),QString("pasted words"));
+  QGuiApplication::clipboard()->setText(" again");
+  QTest::keyClick(w,Qt::Key_Insert,Qt::ShiftModifier);QCOMPARE(composer->property("text").toString(),QString("pasted words again"));
+  // A screenshot on the clipboard becomes an attached picture; the words in the box are left alone.
+  QTemporaryDir cache;qputenv("XDG_CACHE_HOME",cache.path().toUtf8());auto restore=qScopeGuard([]{qunsetenv("XDG_CACHE_HOME");});
+  QImage shot(8,6,QImage::Format_RGB32);shot.fill(Qt::red);QGuiApplication::clipboard()->setImage(shot);
+  QTest::keyClick(w,Qt::Key_V,Qt::ControlModifier);QCOMPARE(composer->property("text").toString(),QString("pasted words again"));
+  auto files=w->property("files").toList();QCOMPARE(files.size(),1);QString picture=files[0].toString();
+  QVERIFY2(picture.startsWith(cache.path()) && picture.endsWith(".png"),qPrintable(picture));QImage saved(picture);QCOMPARE(saved.size(),QSize(8,6));QCOMPARE(saved.pixelColor(2,2),QColor(Qt::red));
+  QCOMPARE(b.draft("test")["files"].toList().size(),1);
+  // Files copied in a file manager are attached as they are; a folder is not a file.
+  QTemporaryDir stuff;QFile note(stuff.filePath("note one.txt"));QVERIFY(note.open(QIODevice::WriteOnly));note.write("x");note.close();
+  auto copied=new QMimeData;copied->setUrls({QUrl::fromLocalFile(note.fileName()),QUrl::fromLocalFile(stuff.path())});QGuiApplication::clipboard()->setMimeData(copied);
+  QTest::keyClick(w,Qt::Key_Insert,Qt::ShiftModifier);files=w->property("files").toList();QCOMPARE(files.size(),2);QCOMPARE(files[1].toString(),note.fileName());
+  QTest::keyClick(w,Qt::Key_V,Qt::ControlModifier);QCOMPARE(w->property("files").toList().size(),2);   // the same file twice is still one attachment
+  QCOMPARE(composer->property("text").toString(),QString("pasted words again"));
+  // Right-click has Paste, and it does the same.
+  w->setProperty("files",QVariantList());QGuiApplication::clipboard()->setImage(shot);
+  QTest::mouseClick(w,Qt::RightButton,Qt::NoModifier,composer->mapToScene(QPointF(20,10)).toPoint());
+  auto menu=composer->findChild<QObject*>("writingMenu");if(!menu)menu=w->findChild<QObject*>("writingMenu");QVERIFY(menu);QTRY_VERIFY(menu->property("opened").toBool());
+  auto paste=menu->findChild<QObject*>("pasteItem");if(!paste)paste=w->findChild<QObject*>("pasteItem");QVERIFY(paste);QVERIFY(paste->property("enabled").toBool());
+  QMetaObject::invokeMethod(paste,"triggered");QCOMPARE(w->property("files").toList().size(),1);
+  QMetaObject::invokeMethod(menu,"close");
+  w->setProperty("files",QVariantList());b.saveDraft("test","",{});
+ }
+ static QString wordLists(QTemporaryDir &dir){
+  QFile aff(dir.filePath("en_US.aff"));(void)aff.open(QIODevice::WriteOnly);aff.write("SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\n");aff.close();
+  QFile dic(dir.filePath("en_US.dic"));(void)dic.open(QIODevice::WriteOnly);dic.write("7\nhello\nworld\nthe\ngarden\nplan\nmessage\ndon't\n");dic.close();
+  return dir.path();
+ }
+ static QList<QPair<int,int>> underlined(QQuickItem *box){
+  QList<QPair<int,int>> out;auto doc=box->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+  for(auto block=doc->begin();block.isValid();block=block.next())for(const auto &f:block.layout()->formats())if(f.format.fontUnderline())out.append({block.position()+f.start,f.length});
+  return out;
+ }
+ void unknownWordsAreUnderlinedAndCanBeCorrected(){
+  QTemporaryDir lists;qputenv("HIVE_DICTIONARIES",wordLists(lists).toUtf8());auto restore=qScopeGuard([]{qunsetenv("HIVE_DICTIONARIES");});
+  {QSettings s;s.remove("spelling");s.remove("preferences/spellCheck");}
+  Backend b;b.saveDraft("test","",{});QVERIFY(b.spellReady());QCOMPARE(b.spellLanguage(),QString("en_US"));
+  QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","test");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QTRY_COMPARE(w->property("roomId").toString(),QString("test"));
+  auto composer=w->findChild<QQuickItem*>("composer");QVERIFY(composer);QTRY_VERIFY(composer->width()>100);auto doc=composer->property("textDocument").value<QObject*>();QVERIFY(doc);
+  typedef QList<QPair<int,int>> Marks;
+  // Only the ordinary word that is wrong is marked: not file names, @names, capitals, camelCase or anything with a digit.
+  composer->setProperty("text","hello wrold, the garden plan. room.py @Codex HTTP camelCase x86 don’t ~/Projects/garden");
+  QTRY_COMPARE(underlined(composer),Marks({{6,5}}));
+  // It is drawn: there are pixels of the underline colour in the window.
+  w->requestActivate();QTest::qWait(150);QImage shown=w->grabWindow();int red=0;
+  for(int y=0;y<shown.height();++y)for(int x=0;x<shown.width();++x){QColor c=shown.pixelColor(x,y);if(c.red()>230 && qAbs(c.green()-0x5c)<30 && qAbs(c.blue()-0x7a)<30)++red;}
+  QVERIFY2(red>=10,qPrintable(QString::number(red)));
+  // Asking about the word gives corrections; choosing one replaces just that word.
+  auto word=b.wordAt(doc,8);QCOMPARE(word["word"].toString(),QString("wrold"));QVERIFY(word["wrong"].toBool());QVERIFY(word["suggestions"].toStringList().contains("world"));
+  QVERIFY(!b.wordAt(doc,2)["wrong"].toBool());
+  QRectF spot;QMetaObject::invokeMethod(composer,"positionToRectangle",Q_RETURN_ARG(QRectF,spot),Q_ARG(int,8));
+  QTest::mouseClick(w,Qt::RightButton,Qt::NoModifier,composer->mapToScene(spot.center()).toPoint());
+  QTRY_COMPARE(composer->property("word").toMap()["word"].toString(),QString("wrold"));
+  auto menu=w->findChild<QObject*>("writingMenu");if(!menu)menu=composer->findChild<QObject*>("writingMenu");QVERIFY(menu);QTRY_VERIFY(menu->property("opened").toBool());
+  QQuickItem *first=nullptr;QMetaObject::invokeMethod(menu,"itemAt",Q_RETURN_ARG(QQuickItem*,first),Q_ARG(int,0));QVERIFY(first);QCOMPARE(first->property("text").toString(),word["suggestions"].toStringList().first());
+  QMetaObject::invokeMethod(composer,"replaceWord",Q_ARG(QVariant,"world"));QMetaObject::invokeMethod(menu,"close");
+  QCOMPARE(composer->property("text").toString().left(18),QString("hello world, the g"));QTRY_COMPARE(underlined(composer),Marks());
+  // The word still being typed is not judged until the caret leaves it.
+  composer->setProperty("text","");QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,composer->mapToScene(QPointF(20,10)).toPoint());QTRY_VERIFY(composer->hasActiveFocus());
+  for(auto key:{Qt::Key_H,Qt::Key_E,Qt::Key_L}){QTest::keyClick(w,key);QCOMPARE(underlined(composer),Marks());}
+  QTest::keyClick(w,Qt::Key_Space);QTRY_COMPARE(underlined(composer),Marks({{0,3}}));
+  // A word can be learned, and stays learned.
+  composer->setProperty("text","zzyzx hello ");composer->setProperty("cursorPosition",12);QTRY_COMPARE(underlined(composer),Marks({{0,5}}));
+  b.learnWord("zzyzx");QTRY_COMPARE(underlined(composer),Marks());
+  {Backend again;QVERIFY(!again.wordAt(doc,2)["wrong"].toBool());}
+  // Switching it off removes the marks, and the choice is kept.
+  composer->setProperty("text","wrold hello ");composer->setProperty("cursorPosition",12);QTRY_COMPARE(underlined(composer),Marks({{0,5}}));
+  b.setSpelling(false);QTRY_COMPARE(underlined(composer),Marks());QCOMPARE(b.preference("spellCheck"),QString("off"));
+  b.setSpelling(true);QTRY_COMPARE(underlined(composer),Marks({{0,5}}));
+  // Marks are not text: the draft and the message are the words as typed.
+  QCOMPARE(composer->property("text").toString(),QString("wrold hello "));QCOMPARE(b.draft("test")["text"].toString(),QString("wrold hello "));
+  {QSettings s;s.remove("spelling");}b.saveDraft("test","",{});
+ }
+ void theComputersOwnEnglishWordListWorks(){
+  if(!QFileInfo::exists("/usr/share/hunspell/en_US.dic"))QSKIP("No system English word list on this computer");
+  qunsetenv("HIVE_DICTIONARIES");{QSettings s;s.remove("spelling");s.remove("preferences/spellCheck");s.remove("preferences/spellLanguage");}
+  Backend b;b.saveDraft("test","",{});QVERIFY(b.spellReady());QVERIFY2(b.spellLanguage().startsWith("en_"),qPrintable(b.spellLanguage()));
+  QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","test");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QTRY_COMPARE(w->property("roomId").toString(),QString("test"));
+  auto composer=w->findChild<QQuickItem*>("composer");QVERIFY(composer);QTRY_VERIFY(composer->width()>100);auto doc=composer->property("textDocument").value<QObject*>();
+  typedef QList<QPair<int,int>> Marks;
+  composer->setProperty("text","Please recieve the files tomorrow, they aren\u2019t ready. Caf\u00e9 is fine.");composer->setProperty("cursorPosition",0);
+  QTRY_COMPARE(underlined(composer),Marks({{7,7}}));
+  QVERIFY(b.wordAt(doc,9)["suggestions"].toStringList().contains("receive"));
+  b.saveDraft("test","",{});
+ }
+ void withoutAWordListNothingIsMarkedAndTheMenuSaysSo(){
+  QTemporaryDir empty;qputenv("HIVE_DICTIONARIES",empty.path().toUtf8());auto restore=qScopeGuard([]{qunsetenv("HIVE_DICTIONARIES");});
+  Backend b;b.saveDraft("test","",{});QVERIFY(!b.spellReady());QCOMPARE(b.spellLanguage(),QString());
+  QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","test");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QTRY_COMPARE(w->property("roomId").toString(),QString("test"));
+  auto composer=w->findChild<QQuickItem*>("composer");QVERIFY(composer);QTRY_VERIFY(composer->width()>100);
+  composer->setProperty("text","wrold hello ");QTest::qWait(50);QCOMPARE(underlined(composer).size(),0);
+  QVERIFY(!b.wordAt(composer->property("textDocument").value<QObject*>(),2)["wrong"].toBool());b.learnWord("wrold");
+  QTest::mouseClick(w,Qt::RightButton,Qt::NoModifier,composer->mapToScene(QPointF(20,10)).toPoint());
+  auto menu=w->findChild<QObject*>("writingMenu");if(!menu)menu=composer->findChild<QObject*>("writingMenu");QVERIFY(menu);QTRY_VERIFY(menu->property("opened").toBool());
+  auto missing=w->findChild<QObject*>("spellMissing");auto toggle=w->findChild<QObject*>("spellToggle");QVERIFY(missing);QVERIFY(toggle);
+  QVERIFY(missing->property("visible").toBool());QVERIFY(!toggle->property("visible").toBool());
+  QMetaObject::invokeMethod(missing,"triggered");QCOMPARE(QGuiApplication::clipboard()->text(),QString("sudo pacman -S hunspell-en_us"));
+  QMetaObject::invokeMethod(menu,"close");b.saveDraft("test","",{});
+ }
+ // Items a Repeater makes are found through what is drawn, not through object ownership.
+ static QQuickItem *drawn(QQuickItem *root,const QString &name){
+  if(root->objectName()==name)return root;
+  for(auto child:root->childItems())if(auto hit=drawn(child,name))return hit;
+  return nullptr;
+ }
+ // Stinger ships beside Hive as a page file and a window program. Hive's tests use stand-ins for both.
+ static QString standin(const char *name){return QDir::current().absoluteFilePath(QString("../../tests/standin_stinger/")+name);}
+ void stingerIsAPageInHiveAndOpensInItsOwnWindow(){
+  QTemporaryDir tmp;QFile program(tmp.filePath("stinger"));QVERIFY(program.open(QIODevice::WriteOnly));
+  program.write(("#!/bin/sh\necho opened >> '"+tmp.filePath("opened")+"'\n").toUtf8());program.close();QVERIFY(program.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
+  qputenv("HIVE_STINGER_PANEL",standin("HivePanel.qml").toUtf8());qputenv("HIVE_STINGER_WINDOW",program.fileName().toUtf8());
+  auto restore=qScopeGuard([]{qunsetenv("HIVE_STINGER_PANEL");qunsetenv("HIVE_STINGER_WINDOW");});
+  Backend b;QVERIFY(!b.optionalPanel().isEmpty());QVERIFY(b.stingerWindow());
+  QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","test");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QTRY_COMPARE(w->property("roomId").toString(),QString("test"));QTRY_VERIFY(w->property("started").toBool());
+  auto nav=drawn(w->contentItem(),"navStinger");QVERIFY(nav);QVERIFY(nav->isVisible());
+  auto panel=w->findChild<QQuickItem*>("stingerPanel");auto own=w->findChild<QQuickItem*>("stingerWindow");auto problem=w->findChild<QQuickItem*>("stingerProblem");QVERIFY(panel);QVERIFY(own);QVERIFY(problem);
+  // Nothing of Stinger is loaded until its page is opened.
+  QVERIFY(!panel->property("item").value<QObject*>());QVERIFY(!own->isVisible());
+  QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,nav->mapToScene(QPointF(nav->width()/2,nav->height()/2)).toPoint());
+  QTRY_COMPARE(w->property("page").toString(),QString("Stinger"));QTRY_VERIFY(panel->property("item").value<QObject*>());
+  auto page=panel->property("item").value<QQuickItem*>();QCOMPARE(page->objectName(),QString("standinStinger"));QTRY_VERIFY(page->width()>200);QVERIFY(page->height()>200);QVERIFY(!problem->isVisible());
+  // Its own window: the button starts the window program, once per press.
+  QTRY_VERIFY(own->isVisible());QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,own->mapToScene(QPointF(own->width()/2,own->height()/2)).toPoint());
+  QTRY_VERIFY(QFile::exists(tmp.filePath("opened")));QTest::qWait(200);QFile opened(tmp.filePath("opened"));QVERIFY(opened.open(QIODevice::ReadOnly));QCOMPARE(opened.readAll(),QByteArray("opened\n"));
+  QVERIFY(w->property("notice").toString().isEmpty());
+  // Going elsewhere keeps the page loaded, so a conversation and a draft are still there on return. The page's old name still leads to it.
+  QMetaObject::invokeMethod(w,"showPage",Q_ARG(QVariant,"Home"));QCOMPARE(w->property("page").toString(),QString("Home"));QVERIFY(!own->isVisible());
+  QCOMPARE(panel->property("item").value<QQuickItem*>(),page);
+ }
+ void stingerOpensInItsOwnWindowWhenHiveRunsAsAService(){
+  // As a service Hive starts the window in a scope of its own. Whether that works here or not, the window must open once.
+  QTemporaryDir tmp;QFile program(tmp.filePath("stinger"));QVERIFY(program.open(QIODevice::WriteOnly));
+  program.write(("#!/bin/sh\necho \"home=$HOME\" >> '"+tmp.filePath("opened")+"'\n").toUtf8());program.close();QVERIFY(program.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
+  qputenv("HIVE_STINGER_PANEL",standin("HivePanel.qml").toUtf8());qputenv("HIVE_STINGER_WINDOW",program.fileName().toUtf8());qputenv("INVOCATION_ID","0123456789abcdef0123456789abcdef");
+  auto restore=qScopeGuard([]{qunsetenv("HIVE_STINGER_PANEL");qunsetenv("HIVE_STINGER_WINDOW");qunsetenv("INVOCATION_ID");});
+  Backend b;QSignalSpy failed(&b,&Backend::stingerWindowFailed);QVERIFY(b.openStingerWindow());
+  QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(tmp.filePath("opened")),8000);QTest::qWait(3500);
+  QFile opened(tmp.filePath("opened"));QVERIFY(opened.open(QIODevice::ReadOnly));
+  // Once, and with Hive's own home folder: a window started as a new service would have lost it.
+  QCOMPARE(opened.readAll(),QByteArray("home=")+qgetenv("HOME")+"\n");QCOMPARE(failed.count(),0);
+ }
+ void withoutStingerHiveHasNoSuchPage(){
+  qputenv("HIVE_STINGER_PANEL","");auto restore=qScopeGuard([]{qunsetenv("HIVE_STINGER_PANEL");});
+  Backend b;QVERIFY(b.optionalPanel().isEmpty());QVERIFY(!b.stingerWindow());QVERIFY(!b.openStingerWindow());
+  QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","test");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QTRY_COMPARE(w->property("roomId").toString(),QString("test"));QTRY_VERIFY(w->property("started").toBool());
+  QVERIFY(drawn(w->contentItem(),"navHome"));QVERIFY(!drawn(w->contentItem(),"navStinger"));
+  QMetaObject::invokeMethod(w,"showPage",Q_ARG(QVariant,"Knowledge"));QMetaObject::invokeMethod(w,"showPage",Q_ARG(QVariant,"Stinger"));QCOMPARE(w->property("page").toString(),QString("Home"));
+  QVERIFY(!w->findChild<QQuickItem*>("stingerPanel")->property("item").value<QObject*>());
+ }
+ void aStingerPageThatCannotLoadSaysSoAndHiveCarriesOn(){
+  qputenv("HIVE_STINGER_PANEL",standin("Broken.qml").toUtf8());qputenv("HIVE_STINGER_WINDOW","/nonexistent/stinger");
+  auto restore=qScopeGuard([]{qunsetenv("HIVE_STINGER_PANEL");qunsetenv("HIVE_STINGER_WINDOW");});
+  Backend b;QVERIFY(!b.optionalPanel().isEmpty());QVERIFY(!b.stingerWindow());
+  QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","test");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QTRY_COMPARE(w->property("roomId").toString(),QString("test"));QTRY_VERIFY(w->property("started").toBool());
+  auto problem=w->findChild<QQuickItem*>("stingerProblem");auto own=w->findChild<QQuickItem*>("stingerWindow");QVERIFY(problem);QVERIFY(own);
+  QTest::ignoreMessage(QtWarningMsg,QRegularExpression("Broken.qml"));
+  QMetaObject::invokeMethod(w,"showPage",Q_ARG(QVariant,"Stinger"));QCOMPARE(w->property("page").toString(),QString("Stinger"));
+  QTRY_VERIFY(problem->isVisible());QVERIFY(!own->isVisible());
+  QMetaObject::invokeMethod(w,"showPage",Q_ARG(QVariant,"Chat"));QCOMPARE(w->property("page").toString(),QString("Chat"));QVERIFY(!problem->isVisible());
+  QVERIFY(w->findChild<QQuickItem*>("composer")->isVisible());
+ }
+ void aVisitorPassIsMadeShownAndEnded(){
+  QTemporaryDir tmp;qputenv("HIVE_FIXTURE_PASS",tmp.filePath("pass.json").toUtf8());qputenv("HIVE_FIXTURE_LOG",tmp.filePath("log").toUtf8());
+  auto restore=qScopeGuard([]{qunsetenv("HIVE_FIXTURE_PASS");qunsetenv("HIVE_FIXTURE_LOG");});
+  Backend b;b.saveDraft("test","",{});QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","test");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QTRY_COMPARE(w->property("roomId").toString(),QString("test"));
+  auto banner=w->findChild<QQuickItem*>("passBanner");auto open=w->findChild<QQuickItem*>("visitorPass");auto dialog=w->findChild<QObject*>("passDialog");auto create=w->findChild<QQuickItem*>("passCreate");auto name=w->findChild<QQuickItem*>("passName");
+  QVERIFY(banner);QVERIFY(open);QVERIFY(dialog);QVERIFY(create);QVERIFY(name);QVERIFY(!banner->isVisible());QTRY_VERIFY(open->isVisible());
+  // The dialog opens with this group ticked; one group is not enough, and it needs a name.
+  QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,open->mapToScene(QPointF(open->width()/2,open->height()/2)).toPoint());QTRY_VERIFY(dialog->property("opened").toBool());
+  QCOMPARE(w->property("passChosen").toStringList(),QStringList{"test"});QVERIFY(!create->isEnabled());
+  QTRY_VERIFY(drawn(w->contentItem(),"pass-other"));auto other=drawn(w->contentItem(),"pass-other");QVERIFY(drawn(w->contentItem(),"pass-test")->property("checked").toBool());QVERIFY(!other->property("checked").toBool());
+  QTRY_VERIFY(other->width()>10);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,other->mapToScene(QPointF(14,other->height()/2)).toPoint());
+  QTRY_COMPARE(w->property("passChosen").toStringList(),(QStringList{"test","other"}));QVERIFY(!create->isEnabled());
+  name->setProperty("text"," Joint work ");QTRY_VERIFY(create->isEnabled());
+  QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,create->mapToScene(QPointF(create->width()/2,create->height()/2)).toPoint());
+  // The new room opens, says what it is and until when, and is marked in the list.
+  QTRY_COMPARE(w->property("roomId").toString(),QString("joint"));QCOMPARE(w->property("page").toString(),QString("Chat"));QTRY_VERIFY(!w->property("busy").toBool());
+  QTRY_VERIFY(banner->isVisible());auto text=w->findChild<QQuickItem*>("passText");auto end=w->findChild<QQuickItem*>("passEnd");QVERIFY(text);QVERIFY(end);
+  QString line=text->property("text").toString();QVERIFY2(line.contains("Demo project + Other project") && line.contains("until"),qPrintable(line));QVERIFY(end->isVisible());
+  QVERIFY(w->property("notice").toString().contains("shared room is ready"));
+  auto sent=[&]{QFile f(tmp.filePath("log"));(void)f.open(QIODevice::ReadOnly);return QString::fromUtf8(f.readAll());};
+  QVERIFY2(sent().contains("\"op\": \"visitor-create\"") && sent().contains("\"name\": \"Joint work\"") && sent().contains("\"hours\": 24") && sent().contains("\"rooms\": [\"test\", \"other\"]"),qPrintable(sent()));
+  // A pass cannot be made from a pass: the shared room is not among the choices.
+  QMetaObject::invokeMethod(w,"openPass");QTRY_VERIFY(dialog->property("opened").toBool());
+  QTRY_VERIFY(drawn(w->contentItem(),"pass-test"));QVERIFY(!drawn(w->contentItem(),"pass-joint"));QCOMPARE(w->property("passChosen").toStringList(),QStringList());QMetaObject::invokeMethod(dialog,"close");
+  // Ending asks first, then the banner says it has ended and the button goes.
+  QTRY_VERIFY(!dialog->property("visible").toBool());   // the first dialog has finished closing
+  QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,end->mapToScene(QPointF(end->width()/2,end->height()/2)).toPoint());
+  auto ask=w->findChild<QObject*>("endPassDialog");QVERIFY(ask);QTRY_VERIFY(ask->property("opened").toBool());QVERIFY(!sent().contains("visitor-close"));
+  QMetaObject::invokeMethod(ask,"accept");QTRY_VERIFY(sent().contains("\"op\": \"visitor-close\", \"room\": \"joint\""));
+  QTRY_VERIFY(text->property("text").toString().contains("has ended"));QTRY_VERIFY(!end->isVisible());QVERIFY(banner->isVisible());
+  QMetaObject::invokeMethod(w,"openRoom",Q_ARG(QVariant,"test"));QTRY_COMPARE(w->property("roomId").toString(),QString("test"));QTRY_VERIFY(!banner->isVisible());
+ }
  void aRequestAnsweredByAnotherReplySaysWhichOne(){
   Backend b;QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
   auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QTRY_VERIFY(w->property("started").toBool());
@@ -131,12 +355,31 @@ private slots:
   auto oldHome=qgetenv("XDG_DATA_HOME"),oldDirs=qgetenv("XDG_DATA_DIRS");
   auto restore=qScopeGuard([&]{qputenv("XDG_DATA_HOME",oldHome);qputenv("XDG_DATA_DIRS",oldDirs);});
   QTemporaryDir data;QVERIFY(data.isValid());qputenv("XDG_DATA_HOME",data.path().toUtf8());qputenv("XDG_DATA_DIRS",data.path().toUtf8());QDir().mkpath(data.filePath("applications"));
-  Backend b;QVERIFY(!b.providerAvailable("ccw"));QVERIFY(!b.providerAvailable("codex"));QVERIFY(!b.providerAvailable("grok"));
-  auto path=data.filePath("applications/OpenRouter-Harness.desktop");
+  // Nothing is built in: an assistant's own app is offered only when its owner named a desktop entry for it.
+  QSettings().remove("launchers");
+  auto forget=qScopeGuard([]{QSettings().remove("launchers");});
+  Backend b;QVERIFY(!b.providerAvailable("codex"));QVERIFY(!b.providerAvailable("grok"));
+  auto path=data.filePath("applications/example-assistant.desktop");
   {QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write("[Desktop Entry]\nType=Application\nNoDisplay=true\nExec=/bin/true\n");}
-  QVERIFY(b.providerAvailable("ccw"));
+  QVERIFY(!b.providerAvailable("codex"));                                   // installed, but not named by the owner
+  QSettings().setValue("launchers/codex","example-assistant");
+  QVERIFY(b.providerAvailable("codex"));QVERIFY(!b.providerAvailable("grok"));
+  QSettings().setValue("launchers/grok","../../bin/sh");QVERIFY(!b.providerAvailable("grok"));   // a name, never a path
   {QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write("[Desktop Entry]\nType=Application\nExec=/missing-application\n");}
-  QVERIFY(!b.providerAvailable("ccw"));
+  QVERIFY(!b.providerAvailable("codex"));
+ }
+ void aCheckingJobIsShownInItsOwnersWords(){
+  // Titles and descriptions of checking jobs come from the owner's job settings; Hive has none of its own.
+  Backend b;QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QTRY_VERIFY(w->property("started").toBool());
+  QVariantList catalog{QVariantMap{{"name","disk-check"},{"rooms",QVariantList{}},{"needsMedia",false},{"title","Disk check"},{"about","Counts files."},{"hint",""}},
+                       QVariantMap{{"name","plain-job"},{"rooms",QVariantList{}},{"needsMedia",true},{"title",""},{"about",""},{"hint",""}}};
+  w->setProperty("workers",QVariantMap{{"catalog",catalog},{"reports",QVariantList{}}});
+  QVariant said;
+  QVERIFY(QMetaObject::invokeMethod(w,"workerTitle",Q_RETURN_ARG(QVariant,said),Q_ARG(QVariant,"disk-check")));QCOMPARE(said.toString(),QString("Disk check"));
+  QVERIFY(QMetaObject::invokeMethod(w,"workerTitle",Q_RETURN_ARG(QVariant,said),Q_ARG(QVariant,"plain-job")));QCOMPARE(said.toString(),QString("plain-job"));   // no words given: its name, nothing made up
+  QVERIFY(QMetaObject::invokeMethod(w,"workerTitle",Q_RETURN_ARG(QVariant,said),Q_ARG(QVariant,"gone")));QCOMPARE(said.toString(),QString("gone"));
+  QVERIFY(QMetaObject::invokeMethod(w,"workerEntry",Q_RETURN_ARG(QVariant,said),Q_ARG(QVariant,"plain-job")));QCOMPARE(said.toMap().value("needsMedia").toBool(),true);
  }
  void hereticGuidesFreshInstallAndRechecks(){
   Backend b;QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
@@ -215,6 +458,43 @@ private slots:
   name->setProperty("text","Fresh project");QVERIFY(!create->isEnabled());w->setProperty("helpers",QStringList{"claude"});QVERIFY(create->isEnabled());
   QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,create->mapToScene(QPointF(create->width()/2,create->height()/2)).toPoint());
   QTRY_COMPARE(w->property("roomId").toString(),QString("fresh"));QCOMPARE(w->property("page").toString(),QString("Chat"));QCOMPARE(composer->property("text").toString(),QString("held goal"));
+ }
+ void aFailedCheckIsNeverShownAsAllClear(){
+  // When the check itself gives no answer, neither the Guide nor Home may say that everything is working; both offer to check again.
+  QTemporaryDir tmp;const QString broken=tmp.filePath("check-fails");QFile(broken).open(QIODevice::WriteOnly);qputenv("HIVE_FIXTURE_CHECK_FAILS",broken.toUtf8());
+  auto restore=qScopeGuard([]{qunsetenv("HIVE_FIXTURE_CHECK_FAILS");});
+  Backend b;QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QMetaObject::invokeMethod(w,"showPage",Q_ARG(QVariant,"Home"));
+  auto heading=w->findChild<QObject*>("homeHeading");QVERIFY(heading);
+  QTRY_COMPARE(w->property("homeCheckFailed").toString(),QString("Local check failed."));
+  QCOMPARE(heading->property("text").toString(),QString("Needs you"));
+  auto first=w->property("homeNeeds").toList().first().toMap();QCOMPARE(first["title"].toString(),QString("Hive could not check this computer"));QCOMPARE(first["go"].toString(),QString("check-again"));
+  auto guide=w->findChild<QObject*>("guide");QVERIFY(guide);QMetaObject::invokeMethod(guide,"open");QTRY_VERIFY(guide->property("visible").toBool());
+  auto calm=w->findChild<QQuickItem*>("guideCalm");auto failed=w->findChild<QQuickItem*>("guideFailed");auto why=w->findChild<QQuickItem*>("guideFailedWhy");auto again=w->findChild<QQuickItem*>("guideCheckAgain");
+  QVERIFY(calm);QVERIFY(failed);QVERIFY(why);QVERIFY(again);
+  QTRY_COMPARE(guide->property("failed").toString(),QString("Local check failed."));QTRY_VERIFY(failed->isVisible());QVERIFY(!calm->isVisible());
+  QVERIFY2(why->property("text").toString().contains("Local check failed.") && why->property("text").toString().contains("not known"),qPrintable(why->property("text").toString()));
+  // Once the check answers again, the failure goes and what it found is shown, in both places.
+  QFile::remove(broken);
+  QTRY_VERIFY(again->width()>10);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,again->mapToScene(QPointF(again->width()/2,again->height()/2)).toPoint());
+  QTRY_COMPARE(guide->property("failed").toString(),QString());QTRY_COMPARE(guide->property("now").toList().size(),1);QTRY_VERIFY(!failed->isVisible());
+  QVariant gone;const QVariant item=QVariantMap{{"go","check-again"}};QMetaObject::invokeMethod(w,"homeGo",Q_RETURN_ARG(QVariant,gone),Q_ARG(QVariant,item));
+  QTRY_COMPARE(w->property("homeCheckFailed").toString(),QString());
+  QCOMPARE(w->property("homeNeeds").toList().first().toMap()["title"].toString(),QString("Messages are not being delivered"));
+ }
+ void aProjectListThatCannotBeReadIsNeverShownAsAllClear(){
+  QTemporaryDir tmp;const QString broken=tmp.filePath("summary-fails");QFile(broken).open(QIODevice::WriteOnly);qputenv("HIVE_FIXTURE_SUMMARY_FAILS",broken.toUtf8());
+  auto restore=qScopeGuard([]{qunsetenv("HIVE_FIXTURE_SUMMARY_FAILS");});
+  Backend b;QQmlApplicationEngine e;e.rootContext()->setContextProperty("backend",&b);e.rootContext()->setContextProperty("initialRoom","");e.load(QUrl("qrc:/Main.qml"));QVERIFY(!e.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(e.rootObjects().first());QVERIFY(w);QMetaObject::invokeMethod(w,"showPage",Q_ARG(QVariant,"Home"));
+  auto heading=w->findChild<QObject*>("homeHeading");QVERIFY(heading);
+  QTRY_COMPARE(w->property("summaryFailed").toString(),QString("The board did not answer."));
+  QCOMPARE(heading->property("text").toString(),QString("Needs you"));
+  QVariantList titles;for(const auto &n:w->property("homeNeeds").toList())titles<<n.toMap()["title"];
+  QVERIFY2(titles.contains(QString("Hive could not read your projects")),qPrintable(QVariant(titles).toStringList().join(" | ")));
+  QFile::remove(broken);
+  QVariant gone;const QVariant item=QVariantMap{{"go","check-again"}};QMetaObject::invokeMethod(w,"homeGo",Q_RETURN_ARG(QVariant,gone),Q_ARG(QVariant,item));
+  QTRY_COMPARE(w->property("summaryFailed").toString(),QString());
  }
  void guideAnswersWithoutAnyAssistant(){
   Backend b;QQmlApplicationEngine engine;engine.rootContext()->setContextProperty("backend",&b);engine.rootContext()->setContextProperty("initialRoom","test");engine.load(QUrl("qrc:/Main.qml"));QVERIFY(!engine.rootObjects().isEmpty());
@@ -310,6 +590,121 @@ private slots:
   qputenv("HIVE_FIXTURE_GROK","1");
   QTRY_VERIFY((QMetaObject::invokeMethod(w,"checkAssistants"),grok()["found"].toBool()));
   QTRY_VERIFY(grok()["found"].toBool());QTRY_COMPARE(w->property("notice").toString(),QString("Found: Claude Code, Grok Build."));qunsetenv("HIVE_FIXTURE_GROK");
+ }
+ void wordsTypedWhileABriefIsSavingStayUnsaved(){
+  // The save stores the text as it was when Save was pressed. Anything typed while it runs must not be called saved,
+  // or closing the window would drop it without a word.
+  qputenv("HIVE_FIXTURE_SLOW_BRIEFS","1");QTemporaryFile log;QVERIFY(log.open());qputenv("HIVE_FIXTURE_LOG",log.fileName().toUtf8());
+  auto restore=qScopeGuard([]{qunsetenv("HIVE_FIXTURE_SLOW_BRIEFS");qunsetenv("HIVE_FIXTURE_LOG");});
+  auto saves=[&]{QList<QJsonObject> found;QFile f(log.fileName());f.open(QIODevice::ReadOnly);for(const auto &line:f.readAll().split('\n')){auto o=QJsonDocument::fromJson(line).object();if(o["op"].toString()=="brief-save")found<<o;}return found;};
+  Backend b;QQmlApplicationEngine engine;engine.rootContext()->setContextProperty("backend",&b);engine.rootContext()->setContextProperty("initialRoom","test");engine.load(QUrl("qrc:/Main.qml"));QVERIFY(!engine.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(engine.rootObjects().first());QTRY_VERIFY(w->property("started").toBool());QTRY_COMPARE(w->property("roomId").toString(),QString("test"));
+  QMetaObject::invokeMethod(w,"openBriefs");QTRY_COMPARE(w->property("page").toString(),QString("Briefs"));
+  auto body=w->findChild<QQuickItem*>("briefBody");auto title=w->findChild<QQuickItem*>("briefTitle");auto state=w->findChild<QObject*>("briefState");QVERIFY(body);QVERIFY(title);QVERIFY(state);
+  // 1. the body changes while the first save runs
+  QMetaObject::invokeMethod(w,"newBrief",Q_ARG(QVariant,"First body"));title->setProperty("text","First title");
+  QTRY_VERIFY(!w->property("busy").toBool());QMetaObject::invokeMethod(w,"saveBrief",Q_ARG(QVariant,false));QVERIFY(w->property("busy").toBool());
+  body->forceActiveFocus();QTest::keyClick(w,Qt::Key_End,Qt::ControlModifier);QTest::keyClick(w,Qt::Key_X);QCOMPARE(body->property("text").toString(),QString("First bodyx"));
+  QTRY_VERIFY(!w->property("busy").toBool());
+  QVERIFY2(w->property("briefDirty").toBool(),"text typed during the save was called saved");
+  QVERIFY2(state->property("text").toString().contains("unsaved"),qPrintable(state->property("text").toString()));
+  QVERIFY2(w->property("notice").toString().contains("not saved yet"),qPrintable(w->property("notice").toString()));
+  QVERIFY(w->findChild<QObject*>("saveBrief")->property("enabled").toBool());
+  QVariantMap first=w->property("brief").toMap();QCOMPARE(first["revision"].toInt(),1);
+  // closing is still refused, so the words cannot be lost
+  QVERIFY(!w->close());QVERIFY(w->isVisible());
+  // 2. the next save sends the new words on top of the stored version, and then it is clean
+  QMetaObject::invokeMethod(w,"saveBrief",Q_ARG(QVariant,false));QTRY_VERIFY(!w->property("busy").toBool());
+  QVERIFY(!w->property("briefDirty").toBool());QVERIFY(state->property("text").toString().contains("saved"));QVERIFY(!state->property("text").toString().contains("unsaved"));
+  auto sent=saves();QCOMPARE(sent.size(),2);QCOMPARE(sent[0]["body"].toString(),QString("First body"));QCOMPARE(sent[1]["body"].toString(),QString("First bodyx"));
+  QCOMPARE(sent[1]["id"].toString(),first["id"].toString());QCOMPARE(sent[1]["base_revision"].toInt(),1);
+  // 3. the title changes while a save runs
+  body->setProperty("text","First bodyxy");QVERIFY(w->property("briefDirty").toBool());
+  QMetaObject::invokeMethod(w,"saveBrief",Q_ARG(QVariant,false));QVERIFY(w->property("busy").toBool());
+  title->forceActiveFocus();QTest::keyClick(w,Qt::Key_End);QTest::keyClick(w,Qt::Key_2);QCOMPARE(title->property("text").toString(),QString("First title2"));
+  QTRY_VERIFY(!w->property("busy").toBool());QVERIFY2(w->property("briefDirty").toBool(),"a title changed during the save was called saved");
+  // 4. nothing typed during a save: saved, as before
+  QMetaObject::invokeMethod(w,"saveBrief",Q_ARG(QVariant,false));QTRY_VERIFY(!w->property("busy").toBool());QVERIFY(!w->property("briefDirty").toBool());
+  sent=saves();QCOMPARE(sent.size(),4);QCOMPARE(sent[3]["title"].toString(),QString("First title2"));QCOMPARE(sent[3]["base_revision"].toInt(),3);
+ }
+ void aBriefIsUnsavedWheneverItsTextDiffersFromTheStoredOne(){
+  // Not only typing changes a brief: the right-click menu, a spelling correction and undo do too.
+  Backend b;QQmlApplicationEngine engine;engine.rootContext()->setContextProperty("backend",&b);engine.rootContext()->setContextProperty("initialRoom","test");engine.load(QUrl("qrc:/Main.qml"));QVERIFY(!engine.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(engine.rootObjects().first());QTRY_VERIFY(w->property("started").toBool());QTRY_COMPARE(w->property("roomId").toString(),QString("test"));
+  QMetaObject::invokeMethod(w,"openBriefs");auto body=w->findChild<QQuickItem*>("briefBody");auto title=w->findChild<QQuickItem*>("briefTitle");auto state=w->findChild<QObject*>("briefState");QVERIFY(body);QVERIFY(title);QVERIFY(state);
+  QMetaObject::invokeMethod(w,"openBrief",Q_ARG(QVariant,"b1"));QTRY_COMPARE(body->property("text").toString(),QString("Beds, south."));QVERIFY(!w->property("briefDirty").toBool());
+  // Paste from the right-click menu
+  body->setProperty("cursorPosition",12);b.copy(" Pasted text");auto paste=body->findChild<QObject*>("pasteItem");QVERIFY(paste);QMetaObject::invokeMethod(paste,"triggered");
+  QTRY_COMPARE(body->property("text").toString(),QString("Beds, south. Pasted text"));QVERIFY2(w->property("briefDirty").toBool(),"a paste from the menu left the brief marked saved");
+  QVERIFY(state->property("text").toString().contains("unsaved"));QVERIFY(!w->close());   // and closing is refused
+  // Discard puts the stored text back at once
+  QMetaObject::invokeMethod(w,"discardBrief");QCOMPARE(body->property("text").toString(),QString("Beds, south."));QVERIFY(!w->property("briefDirty").toBool());
+  QTRY_VERIFY(w->property("briefLoading").toString().isEmpty());QCOMPARE(body->property("text").toString(),QString("Beds, south."));QVERIFY(!w->property("briefDirty").toBool());
+  // A change made without the keyboard (what a spelling correction does), and taking it back
+  body->setProperty("text","Beds, north.");QVERIFY(w->property("briefDirty").toBool());
+  body->setProperty("text","Beds, south.");QVERIFY2(!w->property("briefDirty").toBool(),"text equal to the stored version is not unsaved");
+  // The title counts too
+  title->setProperty("text","Garden plan 2");QVERIFY(w->property("briefDirty").toBool());title->setProperty("text","Garden plan");QVERIFY(!w->property("briefDirty").toBool());
+  // Cut, as the menu's Cut item does it
+  QMetaObject::invokeMethod(body,"selectAll");QMetaObject::invokeMethod(body,"cut");
+  QTRY_COMPARE(body->property("text").toString(),QString());QVERIFY(w->property("briefDirty").toBool());
+ }
+ void aBriefThatArrivesLateNeverReplacesNewerWork(){
+  qputenv("HIVE_FIXTURE_SLOW_BRIEFS","1");auto restore=qScopeGuard([]{qunsetenv("HIVE_FIXTURE_SLOW_BRIEFS");});
+  Backend b;QQmlApplicationEngine engine;engine.rootContext()->setContextProperty("backend",&b);engine.rootContext()->setContextProperty("initialRoom","test");engine.load(QUrl("qrc:/Main.qml"));QVERIFY(!engine.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(engine.rootObjects().first());QTRY_VERIFY(w->property("started").toBool());QTRY_COMPARE(w->property("roomId").toString(),QString("test"));
+  QMetaObject::invokeMethod(w,"openBriefs");QTRY_COMPARE(w->property("briefs").toList().size(),1);
+  auto body=w->findChild<QQuickItem*>("briefBody");auto fresh=w->findChild<QQuickItem*>("newBrief");QVERIFY(body);QVERIFY(fresh);
+  // 1. A saved brief is clicked, then "+ New brief", then the person writes: the late answer must not replace it.
+  QMetaObject::invokeMethod(w,"openBrief",Q_ARG(QVariant,"b1"));QVERIFY(fresh->isEnabled());QMetaObject::invokeMethod(fresh,"clicked");
+  body->forceActiveFocus();QTest::keyClick(w,Qt::Key_X);QCOMPARE(body->property("text").toString(),QString("x"));QVERIFY(w->property("briefDirty").toBool());
+  QTest::qWait(1100);QCOMPARE(body->property("text").toString(),QString("x"));QVERIFY(w->property("briefDirty").toBool());QCOMPARE(w->property("brief").toMap()["id"].toString(),QString());
+  // 2. Even with nothing written yet, a new brief stays a new brief.
+  QMetaObject::invokeMethod(w,"discardBrief");QCOMPARE(body->property("text").toString(),QString());
+  QMetaObject::invokeMethod(w,"openBrief",Q_ARG(QVariant,"b1"));QMetaObject::invokeMethod(fresh,"clicked");
+  QTest::qWait(1100);QCOMPARE(body->property("text").toString(),QString());QCOMPARE(w->property("brief").toMap()["id"].toString(),QString());
+  // 3. Two briefs clicked one after the other: the one clicked last is shown, whichever answer comes when.
+  QMetaObject::invokeMethod(w,"openBrief",Q_ARG(QVariant,"b1"));QMetaObject::invokeMethod(w,"openBrief",Q_ARG(QVariant,"b9"));
+  QTRY_COMPARE(body->property("text").toString(),QString("Second text."));QCOMPARE(w->property("brief").toMap()["id"].toString(),QString("b9"));
+  QTest::qWait(900);QCOMPARE(body->property("text").toString(),QString("Second text."));QVERIFY(!w->property("briefDirty").toBool());
+  // 4. Writing into the open brief while another is on its way keeps the writing.
+  QMetaObject::invokeMethod(w,"openBrief",Q_ARG(QVariant,"b1"));body->forceActiveFocus();QTest::keyClick(w,Qt::Key_End,Qt::ControlModifier);QTest::keyClick(w,Qt::Key_Y);
+  QTest::qWait(1100);QCOMPARE(body->property("text").toString(),QString("Second text.y"));QVERIFY(w->property("briefDirty").toBool());QCOMPARE(w->property("brief").toMap()["id"].toString(),QString("b9"));
+  // 5. Another project is opened while a brief and the list are on their way: neither lands in the other project.
+  QMetaObject::invokeMethod(w,"discardBrief");QTRY_VERIFY(w->property("briefLoading").toString().isEmpty());QVERIFY(!w->property("briefDirty").toBool());
+  QMetaObject::invokeMethod(w,"openBrief",Q_ARG(QVariant,"b1"));QMetaObject::invokeMethod(w,"openRoom",Q_ARG(QVariant,"other"));QTRY_COMPARE(w->property("roomId").toString(),QString("other"));
+  QTest::qWait(1100);QCOMPARE(body->property("text").toString(),QString());QCOMPARE(w->property("brief").toMap()["id"].toString(),QString());QVERIFY(!w->property("briefDirty").toBool());
+ }
+ void anUnsavedBriefKeepsTheWindowInItsProject(){
+  // Save stores a brief in the open project, so nothing may change the project under unsaved text:
+  // not the project list, not Back or Forward, not creating or deleting a project.
+  QTemporaryFile log;QVERIFY(log.open());qputenv("HIVE_FIXTURE_LOG",log.fileName().toUtf8());auto restore=qScopeGuard([]{qunsetenv("HIVE_FIXTURE_LOG");});
+  Backend b;QQmlApplicationEngine engine;engine.rootContext()->setContextProperty("backend",&b);engine.rootContext()->setContextProperty("initialRoom","test");engine.load(QUrl("qrc:/Main.qml"));QVERIFY(!engine.rootObjects().isEmpty());
+  auto w=qobject_cast<QQuickWindow*>(engine.rootObjects().first());QTRY_VERIFY(w->property("started").toBool());QTRY_COMPARE(w->property("roomId").toString(),QString("test"));
+  auto body=w->findChild<QQuickItem*>("briefBody");QVERIFY(body);
+  QMetaObject::invokeMethod(w,"openRoom",Q_ARG(QVariant,"other"));QTRY_COMPARE(w->property("roomId").toString(),QString("other"));
+  QMetaObject::invokeMethod(w,"openBriefs");QTRY_COMPARE(w->property("page").toString(),QString("Briefs"));
+  QMetaObject::invokeMethod(w,"newBrief",Q_ARG(QVariant,"Work for the other project"));QVERIFY(w->property("briefDirty").toBool());
+  // Back inside the same project is fine; Back into another project is refused and history stays as it was.
+  QMetaObject::invokeMethod(w,"back");QCOMPARE(w->property("roomId").toString(),QString("other"));QCOMPARE(w->property("page").toString(),QString("Chat"));
+  const int trail=w->property("trail").toList().size();QVERIFY(trail>0);
+  QMetaObject::invokeMethod(w,"back");QCOMPARE(w->property("roomId").toString(),QString("other"));QCOMPARE(w->property("trail").toList().size(),trail);
+  QVERIFY2(w->property("notice").toString().contains("unsaved"),qPrintable(w->property("notice").toString()));
+  QCOMPARE(body->property("text").toString(),QString("Work for the other project"));QVERIFY(w->property("briefDirty").toBool());
+  // The project list, a new project, a shared room and deleting the project are refused the same way.
+  QMetaObject::invokeMethod(w,"openRoom",Q_ARG(QVariant,"test"));QCOMPARE(w->property("roomId").toString(),QString("other"));
+  for(const char *action:{"start-project","visitor-create","delete"}){
+   QVariant sent;const QVariant data=QVariantMap{{"op",action},{"name","X"},{"rooms",QVariantList{}},{"hours",1}};
+   QMetaObject::invokeMethod(w,"submit",Q_RETURN_ARG(QVariant,sent),Q_ARG(QVariant,QString(action)),Q_ARG(QVariant,data));
+   QVERIFY2(!sent.toBool(),action);QVERIFY(!w->property("busy").toBool());QCOMPARE(w->property("roomId").toString(),QString("other"));}
+  // Saved under the project it was written in.
+  w->findChild<QQuickItem*>("briefTitle")->setProperty("text","Other plan");QMetaObject::invokeMethod(w,"saveBrief",Q_ARG(QVariant,false));QTRY_VERIFY(!w->property("busy").toBool());QVERIFY(!w->property("briefDirty").toBool());
+  {QFile f(log.fileName());QVERIFY(f.open(QIODevice::ReadOnly));bool found=false;for(const auto &line:f.readAll().split('\n')){auto o=QJsonDocument::fromJson(line).object();if(o["op"].toString()=="brief-save"){found=true;QCOMPARE(o["room"].toString(),QString("other"));}QVERIFY(o["op"].toString()!="start-project" && o["op"].toString()!="visitor-create" && o["action"].toString()!="delete");}QVERIFY(found);}
+  // With nothing unsaved, Back crosses to the first project, and the editor does not carry the other project's brief along.
+  QVERIFY(!w->property("brief").toMap()["id"].toString().isEmpty());
+  QMetaObject::invokeMethod(w,"back");QTRY_COMPARE(w->property("roomId").toString(),QString("test"));
+  QCOMPARE(w->property("brief").toMap()["id"].toString(),QString());QCOMPARE(body->property("text").toString(),QString());QVERIFY(!w->property("briefDirty").toBool());
+  QMetaObject::invokeMethod(w,"forward");QTRY_COMPARE(w->property("roomId").toString(),QString("other"));QCOMPARE(w->property("brief").toMap()["id"].toString(),QString());
  }
  void aLongRequestBecomesABrief(){
   QTemporaryFile log;QVERIFY(log.open());qputenv("HIVE_FIXTURE_LOG",log.fileName().toUtf8());

@@ -34,6 +34,8 @@ def systemd(*arguments):
 data = sorted(str(p.relative_to(HOME)) for p in (HOME / ".local/state/hive").rglob("*.db"))
 if sys.argv[1] == "reinstalled":
     check("after reinstalling, the delivery service is still running", systemd("is-active", "hive-delivery.service") == "active", systemd("status", "hive-delivery.service", "--no-pager")[-300:])
+    if systemd("is-enabled", "hive-phone.service") == "enabled":   # only for a person who turned phone access on
+        check("after reinstalling, phone access is still running", systemd("is-active", "hive-phone.service") == "active", systemd("status", "hive-phone.service", "--no-pager")[-300:])
     rooms = ask(op="room", action="summary").get("rooms", [])
     garden = next((r for r in rooms if r.get("name") == "Garden"), {})
     check("after reinstalling, the project and its history are still there", bool(garden), rooms)
@@ -56,7 +58,7 @@ else:
     check("after removal, the program and its files are gone", not Path("/usr/bin/hive").exists() and not Path("/usr/share/hive").exists() and not Path("/usr/lib/systemd/user/hive-delivery.service").exists())
     check("after removal, the person's projects and messages are kept", len(data) >= 2, data)
     systemd("daemon-reload")
-    left = {u: systemd("is-active", u) for u in ("hive-delivery.service", "hive-knowledge.timer")}
+    left = {u: systemd("is-active", u) for u in ("hive-delivery.service", "hive-knowledge.timer", "hive-knowledge.service", "hive-phone.service")}
     check("after removal, no Hive service keeps running", all(state != "active" for state in left.values()), left)
     links = sorted(str(p.relative_to(HOME)) for p in (HOME / ".config/systemd/user").rglob("hive-*") if p.is_symlink())
     check("after removal, no start-at-login links are left behind", not links, links)

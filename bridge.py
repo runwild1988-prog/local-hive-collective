@@ -12,13 +12,13 @@ STATE_HOME=Path(os.environ.get('XDG_STATE_HOME') or HOME/'.local/state')/'hive'
 OWN_BIN=('.local/bin','bin','.npm-global/bin','.bun/bin','.opencode/bin','.local/share/mise/shims')
 os.environ['PATH']=os.pathsep.join(dict.fromkeys((os.environ.get('PATH') or '/usr/bin').split(os.pathsep)+[str(HOME/p) for p in OWN_BIN]))
 
-def engine(variable,bundled,original):
-    """Where one engine's code is: named explicitly, else shipped beside this file, else where it was first built."""
+def engine(variable,bundled):
+    """Where one engine's code is: named explicitly (a developer's own copy), else shipped beside this file."""
     if os.environ.get(variable):return Path(os.environ[variable])
-    return HERE/'runtime'/bundled if (HERE/'runtime'/bundled).is_dir() else original
+    return HERE/'runtime'/bundled
 
-ROOM=engine('HIVE_ROOM_SOURCE','board',HOME/'Work/common-room')
-MIND=engine('HIVE_MIND_SOURCE','mind',HOME/'AI Projects/The Hive Mind')
+ROOM=engine('HIVE_ROOM_SOURCE','board')
+MIND=engine('HIVE_MIND_SOURCE','mind')
 SHIPPED=ROOM.parent==HERE/'runtime' and MIND.parent==HERE/'runtime'
 UNITS=('hive-delivery.service','hive-knowledge.timer') if SHIPPED else ('common-room-replies.service','common-room-widget.service','hivedot-sync.timer','hivedot-discovery.timer')
 
@@ -30,9 +30,8 @@ def kept(new,old):
 if ROOM.parent==HERE/'runtime':
     os.environ.setdefault('COMMON_ROOM_STATE',str(kept(STATE_HOME/'board',HOME/'.local/state/common-room')))
 if MIND.parent==HERE/'runtime':
-    first=HOME/'AI Projects/The Hive Mind'
-    for variable,place in (('HIVEDOT_STATE',kept(STATE_HOME/'knowledge',HOME/'.local/state/hivedot')),('HIVEDOT_CONFIG',kept(CONFIG_HOME/'sources.json',first/'sources.json')),
-                           ('HIVEDOT_WORKERS',kept(CONFIG_HOME/'workers.json',first/'workers.json')),('HIVEDOT_DISCOVERY',kept(CONFIG_HOME/'discovery.json',first/'discovery.json'))):
+    for variable,place in (('HIVEDOT_STATE',kept(STATE_HOME/'knowledge',HOME/'.local/state/hivedot')),('HIVEDOT_CONFIG',CONFIG_HOME/'sources.json'),
+                           ('HIVEDOT_WORKERS',CONFIG_HOME/'workers.json'),('HIVEDOT_DISCOVERY',CONFIG_HOME/'discovery.json')):
         os.environ.setdefault(variable,str(place))
 
 def active(*units):
@@ -330,6 +329,11 @@ def call(action,**fields):
     opts.update({k:v for k,v in fields.items() if k in opts and k not in ('profile','action','sender')})
     return room.run(SimpleNamespace(**opts))
 
+def visitor_passes():
+    """Temporary rooms that bring several groups together, by room: where from, when it ends, whether it has ended."""
+    try:return {v['room']:dict(sources=v['sources'],expires=v['expires'],closed=v['closed'],active=v['active']) for v in call('visitor-list')}
+    except (ValueError,KeyError,TypeError):return {}   # an older board without visitor passes
+
 def room_projects():
     """Which knowledge project each chat group is indexed under (a group's name can differ from its project)."""
     import hivedot,room_settings
@@ -454,6 +458,10 @@ def handle(data):
         allowed={'summary','history','inbox','search','settings','configure','new-chat','preview','invite','mark-all','mark-room','ack','post','update','claim','renew','finish','release','retry','dismiss','delete','team'}
         if action not in allowed:raise ValueError('Unsupported room action')
         result=call(action,**{'room':data.get('room',room.TRIO),**{k:v for k,v in data.items() if k not in ('op','action','room')}})
+        if action=='summary':
+            passes=visitor_passes()
+            for group in result.get('rooms',[]) if passes else []:
+                if group['id'] in passes:group['visitor']=passes[group['id']]
         if action=='new-chat':
             try:
                 import hivedot
@@ -462,6 +470,15 @@ def handle(data):
             except (OSError,ValueError,ImportError) as exc:
                 result['warning']='Group created, but knowledge enrollment needs attention: '+str(exc)
         return result
+    if op=='visitor-create':
+        # A temporary room is not enrolled for shared knowledge: it is meant to end, and its groups keep their own.
+        chosen=data.get('rooms')
+        created=call('visitor-create',value=json.dumps(dict(name=(data.get('name') or '').strip(),rooms=chosen,hours=data.get('hours',24))))
+        created['visitor']=visitor_passes().get(created['room'])
+        return created
+    if op=='visitor-close':
+        if not data.get('room'):raise ValueError('Choose the visitor room to end')
+        return call('visitor-close',room=data['room'])
     if op=='hook':
         import directory
         with closing(room.health.connect(room.STATE/'room.db')) as db:
@@ -534,22 +551,27 @@ def handle(data):
         # The part that runs a job is not in the packaged app yet, so a packaged install offers none rather than jobs that cannot run.
         import importlib.util
         able=importlib.util.find_spec('workers') is not None
-        names=[n for n in worker_settings.names() if n!='bee-health'] if able else []
+        # A job its owner marked "hidden": true is theirs alone: never listed here, never run from here.
+        every=[(n,worker_settings.load(n)) for n in worker_settings.names()] if able else []       # each job's settings are read once
+        jobs=[(n,job) for n,job in every if not job.get('hidden')]
+        shown={n for n,_ in jobs}
         reports=[]
         with closing(read_db()) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='worker_results'").fetchone():
-                reports=[dict(r,report=json.loads(r['report'])) for r in db.execute("SELECT room,worker,request,report FROM worker_results WHERE worker!='bee-health' ORDER BY rowid DESC LIMIT 60")]
-        jobs=[(n,worker_settings.load(n)) for n in names]       # each job's settings are read once
-        return dict(catalog=[dict(name=n,rooms=job.get('rooms',[]),needsMedia=not job.get('host') and job.get('kind')!='file-inventory') for n,job in jobs],reports=reports,available=able)
+                reports=[dict(r,report=json.loads(r['report'])) for r in db.execute("SELECT room,worker,request,report FROM worker_results ORDER BY rowid DESC LIMIT 200") if r['worker'] in shown][:60]
+        words=lambda job,key,most:job[key].strip()[:most] if isinstance(job.get(key),str) else ''     # the owner's own words for the page
+        return dict(catalog=[dict(name=n,rooms=job.get('rooms',[]),needsMedia=not job.get('host') and job.get('kind')!='file-inventory',
+                                  title=words(job,'title',80),about=words(job,'about',300),hint=words(job,'hint',300)) for n,job in jobs],reports=reports,available=able)
     if op=='worker-run':
         import worker_settings,importlib.util
         if importlib.util.find_spec('workers') is None:raise ValueError('Checking jobs are not part of this version of Hive yet.')
         name=data['name']
-        if name=='bee-health' or name not in worker_settings.names():raise ValueError('Worker is not part of Hive')
+        job=worker_settings.load(name) if name in worker_settings.names() else None
+        if job is None or job.get('hidden'):raise ValueError('Worker is not part of Hive')
         media=data.get('media','')
-        if name=='video-export-qa' and media.startswith('/'):
+        if job.get('reads')=='json-file' and media.startswith('/'):         # this job takes a small JSON file: the path becomes its text
             path=Path(media)
-            if path.suffix.lower()!='.json' or path.stat().st_size>131072:raise ValueError('Choose a handoff JSON file smaller than 128 KiB')
+            if path.suffix.lower()!='.json' or path.stat().st_size>131072:raise ValueError('Choose a JSON file smaller than 128 KiB')
             media=path.read_text()
         import workers
         return workers.run(hivedot.STATE,data['room'],name,data['request'],media=media)

@@ -70,7 +70,6 @@ Rectangle {
             Flow {Layout.fillWidth:true;Layout.minimumWidth:0;spacing:6
             Button {text:root.configuring?qsTr("Hide setup"):qsTr("Models / new chat");onClicked:root.configuring=!root.configuring}
             Button {objectName:"hereticConnect";text:qsTr("Connect account");enabled:root.engineReady;onClicked:connect.open()}
-            Button {objectName:"ccwExtras";visible:root.visible && backend.providerAvailable("ccw");text:qsTr("CCW extras ↗");ToolTip.visible:hovered;ToolTip.text:qsTr("Open the optional CCW media, model lab and spending tools");onClicked:if(!backend.openProvider("ccw"))root.note=qsTr("The optional CCW app is not installed on this computer.")}
             Button {text:qsTr("Refresh models");enabled:!root.pending;onClicked:root.ask("catalog")}
             }
         }

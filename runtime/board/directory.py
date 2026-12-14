@@ -11,7 +11,23 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
-TRIO='vlogger-team'
+def owner_settings():
+    """Optional owner-written defaults; never supplied by a public distribution."""
+    state_home=Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
+    modern=state_home/'hive/board'
+    legacy=Path.home()/'.local/state/common-room'
+    shipped=Path(__file__).resolve().parent.parent.name=='runtime'
+    default=(legacy if legacy.exists() and not modern.exists() else modern) if shipped else legacy
+    state=Path(os.environ.get('COMMON_ROOM_STATE') or default)
+    path=Path(os.environ.get('COMMON_ROOM_SETTINGS') or state/'owner-settings.json')
+    try:
+        data=json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data,dict):raise ValueError('Owner settings must be a JSON object')
+    return data
+
+TRIO=owner_settings().get('legacy_room','')
 try:
     from legacy_local import KNOWN
 except ImportError:

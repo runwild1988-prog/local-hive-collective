@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Stinger
+Comment=Local AI conversations
+Exec=stinger
+Icon=stinger
+Terminal=false
+Categories=Utility;
+StartupWMClass=stinger

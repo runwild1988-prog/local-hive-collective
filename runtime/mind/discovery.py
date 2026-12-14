@@ -74,7 +74,10 @@ def scan(db,config):
             and fs in {'ext4','vfat','exfat','ntfs3','ntfs','fuseblk','xfs','btrfs','ext3','zfs'} and p not in roots}
     for path in drives:roots[path]=False
     for path in mounted:roots[path]=True
-    aliases={str(home/'Work/common-room'):'Common Room'}
+    # The owner's own names for folders, and folder names of theirs to look into or pass over (see inventory_agent).
+    aliases={str(Path(path).expanduser()):str(name) for path,name in config.get('aliases',{}).items()}
+    owner={key:[str(n) for n in config.get(key,[])] for key in ('containers','skip','skip_prefixes')}
+    agent.configure(owner)
     ids={}
     for root in roots:
         try:
@@ -114,7 +117,7 @@ def scan(db,config):
         try:
             cmd=['ssh','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=4','-o','ClearAllForwardings=yes']
             if entry.get('identity'):cmd+=['-o','IdentitiesOnly=yes','-i',str(Path(entry['identity']).expanduser())]
-            proc=subprocess.run([*cmd,'--',entry['target'],'python3 -'],input=Path(agent.__file__).read_text(),
+            proc=subprocess.run([*cmd,'--',entry['target'],'python3 -'],input='_OWNER='+repr(owner)+'\n'+Path(agent.__file__).read_text(),
                                 capture_output=True,text=True,timeout=35,check=True)
             result=json.loads(proc.stdout)
             replace(db,source,{f'{label} · {name}':(label,desc+'\nHost: '+label+' · '+name+' '+hivedot.software.CAPABILITIES.get(name,'')) for name,desc in result['software'].items()})

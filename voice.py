@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Optional desktop speech adapter. No board writes, auto-paste or model downloads."""
-import json, os, select, signal, subprocess, sys, tempfile, time, urllib.request, array, math, wave
+import json, os, select, signal, subprocess, sys, tempfile, time, urllib.parse, urllib.request, array, math, wave
 
 def event(**data):
     print(json.dumps(data), flush=True)
@@ -88,8 +88,12 @@ def listen(pause=2):
 def speak(text):
     if not text.strip():raise ValueError('There is no text to read.')
     event(state='preparing')
-    # Existing local Kokoro voice. Optional: Hive remains functional when the service is absent.
-    request=urllib.request.Request('http://127.0.0.1:47900/tts',data=json.dumps({'text':text[:6000],'voice':'af_heart'}).encode(),headers={'Content-Type':'application/json'},method='POST')
+    # Hive brings no voice of its own. Only a voice service on this computer that its owner has named is used
+    # (HIVE_VOICE_SERVICE=http://127.0.0.1:PORT, answering POST /tts with WAV audio), never an address found by guessing.
+    service=urllib.parse.urlsplit(os.environ.get('HIVE_VOICE_SERVICE',''))
+    if service.scheme!='http' or service.hostname not in ('127.0.0.1','localhost') or not service.port or service.username:
+        raise ValueError('Read aloud needs a local voice service, and none is set up on this computer.')
+    request=urllib.request.Request(f'http://127.0.0.1:{service.port}/tts',data=json.dumps({'text':text[:6000],'voice':'af_heart'}).encode(),headers={'Content-Type':'application/json'},method='POST')
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(request,timeout=60) as response:

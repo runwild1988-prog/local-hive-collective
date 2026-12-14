@@ -10,6 +10,7 @@
 #include <QTcpSocket>
 #include <QHostAddress>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFont>
 #include <QTextBlock>
@@ -17,7 +18,6 @@
 #include <QTextDocument>
 #include <signal.h>
 #include <unistd.h>
-Backend::~Backend(){stopVoice();for(auto p:jobs.values()){if(p->processId()>0)::kill(-p->processId(),SIGTERM);p->waitForFinished(1000);}}
 bool Backend::request(const QString &tag,const QVariantMap &data){
     if(jobs.contains(tag))return false;
     auto p=new QProcess(this);jobs.insert(tag,p);
@@ -34,7 +34,7 @@ bool Backend::request(const QString &tag,const QVariantMap &data){
         jobs.remove(tag);emit result(tag,QString::fromUtf8(bytes));p->deleteLater();
     });
     QString bridge=qEnvironmentVariable("HIVE_BRIDGE");
-    if(bridge.isEmpty()){bridge="/usr/share/hive/bridge.py";if(!QFileInfo::exists(bridge))bridge=QDir::homePath()+"/Work/hive/bridge.py";}
+    if(bridge.isEmpty()){bridge="/usr/share/hive/bridge.py";if(!QFileInfo::exists(bridge))bridge=QDir::cleanPath(QCoreApplication::applicationDirPath()+"/../bridge.py");}   // a build run from its own source folder
     p->start("/usr/bin/python",{bridge});
     p->write(QJsonDocument(QJsonObject::fromVariantMap(data)).toJson(QJsonDocument::Compact));p->closeWriteChannel();
     timer->start(data.value("op")=="worker-run"?600000:60000);return true;
@@ -99,6 +99,131 @@ bool Backend::eventFilter(QObject *,QEvent *event){
     }
     return false;
 }
+#include <QMimeData>
+#include <QImage>
+#include <QUrl>
+// Ctrl+V with a screenshot or copied files on the clipboard: hand back paths the message can attach.
+// Words are left to the text box. A picture copied together with words (a spreadsheet does this) counts as words.
+QStringList Backend::clipboardFiles(){
+    QStringList out;const QMimeData *held=QGuiApplication::clipboard()->mimeData();if(!held)return out;
+    if(held->hasUrls()){
+        for(const QUrl &url:held->urls())if(url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile())out.append(url.toLocalFile());
+        if(!out.isEmpty())return out;
+    }
+    if(!held->hasImage() || held->hasText())return out;
+    QImage image=qvariant_cast<QImage>(held->imageData());if(image.isNull())return out;
+    QDir folder(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)+"/pasted");if(!folder.mkpath("."))return out;
+    // Hive's own copies of pasted pictures. A sent message has its own copy by then, so a month is long enough for a draft.
+    const auto old=QDateTime::currentDateTime().addDays(-30);
+    for(const QFileInfo &file:folder.entryInfoList({"pasted-*.png"},QDir::Files))if(file.lastModified()<old)QFile::remove(file.absoluteFilePath());
+    QString stem="pasted-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"),path=folder.filePath(stem+".png");
+    for(int n=2;QFileInfo::exists(path);++n)path=folder.filePath(stem+"-"+QString::number(n)+".png");
+    if(image.save(path,"PNG"))out.append(path);
+    return out;
+}
+
+#include <QSyntaxHighlighter>
+#include <QQuickTextDocument>
+#include <QRegularExpression>
+#include <QLocale>
+#include <QSet>
+#include <hunspell.hxx>
+#include <memory>
+// Spelling uses the word lists installed on the computer for hunspell, the same ones other programs use.
+// HIVE_DICTIONARIES names the only folder to look in; it is for the tests.
+struct Backend::Speller {
+    std::unique_ptr<Hunspell> list;QString language;QStringEncoder to;QStringDecoder from;
+    std::string bytes(QString word){word.replace(QChar(0x2019),'\'');QByteArray b=to.encode(word);return std::string(b.constData(),size_t(b.size()));}
+    bool known(const QString &word){return list->spell(bytes(word));}
+    QStringList suggest(const QString &word){QStringList out;for(const auto &s:list->suggest(bytes(word))){out.append(from.decode(QByteArrayView(s.data(),qsizetype(s.size()))));if(out.size()==5)break;}return out;}
+};
+static QStringList wordListFolders(){
+    const QString only=qEnvironmentVariable("HIVE_DICTIONARIES");if(!only.isEmpty())return {only};
+    QStringList out;for(const auto &base:QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))out<<base+"/hunspell"<<base+"/myspell/dicts"<<base+"/myspell";
+    return out;
+}
+Backend::Speller *Backend::words(){
+    if(spellerTried)return speller;
+    spellerTried=true;
+    QStringList wanted;const QString chosen=preference("spellLanguage");if(!chosen.isEmpty())wanted<<chosen;
+    wanted<<QLocale::system().name();for(QString tag:QLocale::system().uiLanguages())wanted<<tag.replace('-','_');
+    wanted<<"en_US"<<"en_GB";
+    QString found,language;const auto folders=wordListFolders();
+    for(const auto &name:wanted){for(const auto &folder:folders){if(QFileInfo::exists(folder+"/"+name+".dic") && QFileInfo::exists(folder+"/"+name+".aff")){found=folder+"/"+name;language=name;break;}}if(!found.isEmpty())break;}
+    if(found.isEmpty())return nullptr;
+    auto s=new Speller;s->list.reset(new Hunspell((found+".aff").toUtf8().constData(),(found+".dic").toUtf8().constData()));s->language=language;
+    s->to=QStringEncoder(s->list->get_dict_encoding().c_str());s->from=QStringDecoder(s->list->get_dict_encoding().c_str());
+    if(!s->to.isValid() || !s->from.isValid()){s->to=QStringEncoder(QStringEncoder::Utf8);s->from=QStringDecoder(QStringDecoder::Utf8);}
+    QSettings saved;for(const auto &word:saved.value("spelling/words").toStringList())s->list->add(s->bytes(word));
+    speller=s;return speller;
+}
+// The words worth checking in one line: ordinary words only. Names of files, addresses, @names, code,
+// anything with a digit, and words written in capitals or camelCase are left alone.
+struct Span{int start;int length;};
+static QList<Span> ordinaryWords(const QString &line){
+    static const QRegularExpression piece("\\S+"),word("[\\p{L}\\p{M}]+(?:['\\x{2019}][\\p{L}\\p{M}]+)*"),skip("[0-9@/\\\\_#`=<>{}\\[\\]|~$%^*+]|\\S[.:]\\S");
+    QList<Span> out;
+    for(auto pieces=piece.globalMatch(line);pieces.hasNext();){
+        auto p=pieces.next();const QString token=p.captured();
+        if(skip.match(token).hasMatch())continue;
+        for(auto found=word.globalMatch(token);found.hasNext();){
+            auto w=found.next();const QString text=w.captured();if(text.size()<2)continue;
+            bool capitalInside=false;for(int i=1;i<text.size();++i)if(text[i].isUpper()){capitalInside=true;break;}
+            if(!capitalInside)out.append({int(p.capturedStart()+w.capturedStart()),int(text.size())});
+        }
+    }
+    return out;
+}
+class SpellMarks:public QSyntaxHighlighter {
+public:
+    SpellMarks(QTextDocument *document,Backend *owner):QSyntaxHighlighter(document),backend(owner){}
+    QPointer<Backend> backend;int caret=-1;
+    std::function<bool(const QString&)> known;
+protected:
+    void highlightBlock(const QString &text) override {
+        if(!backend || !known)return;
+        QTextCharFormat wrong;wrong.setFontUnderline(true);wrong.setUnderlineColor(QColor("#ff5c7a"));wrong.setUnderlineStyle(QTextCharFormat::SingleUnderline);
+        const int at=caret-currentBlock().position();
+        // The word being typed is not judged until the caret leaves it.
+        for(const auto &span:ordinaryWords(text))if(!(at>=span.start && at<=span.start+span.length) && !known(text.mid(span.start,span.length)))setFormat(span.start,span.length,wrong);
+    }
+};
+static SpellMarks *marksOf(QObject *textDocument){auto quick=qobject_cast<QQuickTextDocument*>(textDocument);return quick && quick->textDocument()?dynamic_cast<SpellMarks*>(quick->textDocument()->findChild<QSyntaxHighlighter*>(QString(),Qt::FindDirectChildrenOnly)):nullptr;}
+bool Backend::spelling() const {QSettings s;return s.value("preferences/spellCheck").toString()!="off";}
+bool Backend::spellReady(){return words()!=nullptr;}
+QString Backend::spellLanguage(){return words()?speller->language:QString();}
+void Backend::spellCheck(QObject *textDocument){
+    auto quick=qobject_cast<QQuickTextDocument*>(textDocument);if(!quick || !quick->textDocument() || marksOf(textDocument))return;
+    auto marks=new SpellMarks(quick->textDocument(),this);marked.append(marks);
+    marks->known=[this](const QString &word){return !spelling() || !words() || speller->known(word);};
+    marks->rehighlight();
+}
+void Backend::caretMoved(QObject *textDocument,int position){
+    auto marks=marksOf(textDocument);if(!marks || marks->caret==position)return;
+    auto document=marks->document();auto before=document->findBlock(marks->caret),after=document->findBlock(position);marks->caret=position;
+    if(before.isValid())marks->rehighlightBlock(before);
+    if(after.isValid() && after!=before)marks->rehighlightBlock(after);
+}
+QVariantMap Backend::wordAt(QObject *textDocument,int position){
+    auto quick=qobject_cast<QQuickTextDocument*>(textDocument);if(!quick || !quick->textDocument())return {};
+    auto block=quick->textDocument()->findBlock(position);if(!block.isValid())return {};
+    const QString line=block.text();const int at=position-block.position();
+    for(const auto &span:ordinaryWords(line)){
+        if(at<span.start || at>span.start+span.length)continue;
+        const QString word=line.mid(span.start,span.length);const bool wrong=spelling() && words() && !speller->known(word);
+        return {{"word",word},{"start",block.position()+span.start},{"end",block.position()+span.start+span.length},{"wrong",wrong},{"suggestions",wrong?speller->suggest(word):QStringList()}};
+    }
+    return {};
+}
+Backend::~Backend(){delete speller;stopVoice();for(auto p:jobs.values()){if(p->processId()>0)::kill(-p->processId(),SIGTERM);p->waitForFinished(1000);}}
+static void markAgain(const QList<QPointer<QObject>> &marked){for(const auto &one:marked)if(one)static_cast<SpellMarks*>(one.data())->rehighlight();}
+void Backend::learnWord(const QString &word){
+    if(word.isEmpty() || !words())return;
+    QSettings s;auto saved=s.value("spelling/words").toStringList();if(!saved.contains(word)){saved.append(word);s.setValue("spelling/words",saved);s.sync();}
+    speller->list->add(speller->bytes(word));markAgain(marked);
+}
+void Backend::setSpelling(bool on){if(on==spelling())return;setPreference("spellCheck",on?"":"off");markAgain(marked);emit spellChanged();}
+
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusPendingCallWatcher>
@@ -118,9 +243,17 @@ void Backend::chooseFiles(){
 }
 void Backend::fileResponse(uint response,const QVariantMap &results){if(response!=0)return;QStringList paths;for(const auto &uri:qdbus_cast<QStringList>(results.value("uris"))){auto url=QUrl(uri);if(url.isLocalFile())paths.append(url.toLocalFile());}emit filesSelected(paths);}
 
+// An assistant's own desktop app, when its owner named one: launchers/<assistant> in Hive's settings file holds the name of
+// a desktop entry (without .desktop). Nothing is built in, because which app that is differs from one computer to the next.
+static QString providerLauncher(const QString &provider){
+    static const QRegularExpression plain(QStringLiteral("\\A[A-Za-z0-9._-]{1,100}\\z"));
+    if(!plain.match(provider).hasMatch())return {};
+    const QString name=QSettings().value("launchers/"+provider).toString();
+    return plain.match(name).hasMatch()?name:QString();
+}
 bool Backend::providerAvailable(const QString &provider) const{
     if(provider=="claude")return !QStandardPaths::findExecutable("claude").isEmpty();
-    const QString desktop=provider=="ccw"?"OpenRouter-Harness":provider=="codex"?"chatgpt":provider=="grok"?"grok-bot":"";
+    const QString desktop=providerLauncher(provider);
     if(desktop.isEmpty() || QStandardPaths::findExecutable("gtk-launch").isEmpty())return false;
     const auto path=QStandardPaths::locate(QStandardPaths::GenericDataLocation,"applications/"+desktop+".desktop");
     if(path.isEmpty())return false;
@@ -137,19 +270,14 @@ bool Backend::providerAvailable(const QString &provider) const{
 
 bool Backend::openProvider(const QString &provider){
     if(!providerAvailable(provider))return false;
-    if(provider=="ccw"){
-        if(QStandardPaths::locate(QStandardPaths::GenericDataLocation,"applications/OpenRouter-Harness.desktop").isEmpty())return false;
-        return QProcess::startDetached("gtk-launch",{"OpenRouter-Harness"});
-    }
     if(provider=="claude")return QProcess::startDetached("claude",{"--desktop"});
-    if(provider=="codex")return QProcess::startDetached("gtk-launch",{"chatgpt"});
-    if(provider=="grok")return QProcess::startDetached("gtk-launch",{"grok-bot"});
-    return false;
+    const QString desktop=providerLauncher(provider);
+    return !desktop.isEmpty() && QProcess::startDetached("gtk-launch",{desktop});
 }
 
 static QString voiceScript(){
     QString bridge=qEnvironmentVariable("HIVE_BRIDGE");
-    if(bridge.isEmpty()){bridge="/usr/share/hive/bridge.py";if(!QFileInfo::exists(bridge))bridge=QDir::homePath()+"/Work/hive/bridge.py";}
+    if(bridge.isEmpty()){bridge="/usr/share/hive/bridge.py";if(!QFileInfo::exists(bridge))bridge=QDir::cleanPath(QCoreApplication::applicationDirPath()+"/../bridge.py");}   // a build run from its own source folder
     return QFileInfo(bridge).absolutePath()+"/voice.py";
 }
 // Voice is optional. The window asks these before it shows any voice control, so a computer
@@ -162,7 +290,11 @@ bool Backend::dictationAvailable() const {
 bool Backend::readAloudAvailable() const {
     if(voiceForced()>=0)return voiceForced();
     if(!QFileInfo::exists(voiceScript()) || QStandardPaths::findExecutable("ffplay").isEmpty())return false;
-    QTcpSocket probe;probe.connectToHost(QHostAddress::LocalHost,47900);   // the local voice service, when this computer has one
+    // Hive brings no voice of its own and looks for none: only a voice service on this computer that its owner has
+    // named (HIVE_VOICE_SERVICE=http://127.0.0.1:PORT) is used, so a reply is never read out to some other program.
+    const QUrl service(qEnvironmentVariable("HIVE_VOICE_SERVICE"));
+    if(service.scheme()!="http" || !QStringList{"127.0.0.1","localhost"}.contains(service.host()) || service.port()<=0)return false;
+    QTcpSocket probe;probe.connectToHost(QHostAddress::LocalHost,quint16(service.port()));
     return probe.waitForConnected(150);
 }
 // Voice is separate from the short-lived board request adapter. Stop affects only this job's process group.
@@ -193,10 +325,48 @@ void Backend::finishVoice(){if(speech && speechState=="recording"){speechState="
 void Backend::speak(const QString &text){QTextDocument doc;doc.setMarkdown(text,QTextDocument::MarkdownNoHTML);runVoice("speak",doc.toPlainText());}
 void Backend::stopVoice(){if(!speech)return;auto p=speech;speech=nullptr;if(p->processId()>0)::kill(-p->processId(),SIGTERM);if(!p->waitForFinished(1000) && p->processId()>0){::kill(-p->processId(),SIGKILL);p->waitForFinished(1000);}speechState="idle";emit voiceChanged();}
 
-// Opt-in local extension: ordinary Hive starts without loading any Bee code.
+// Stinger, the chat with a model on this computer, ships beside Hive as its own page file and its own window.
+// Hive loads the page from the folder placed with the app and offers nothing when it is not there.
+static QStringList stingerFolders(){
+    const QString app=QCoreApplication::applicationDirPath();
+    return {app+"/stinger",QDir::cleanPath(app+"/../lib/hive/stinger")};
+}
+static QString firstFile(const QStringList &paths,bool program){
+    for(const QString &path:paths){const QFileInfo file(path);if(file.isAbsolute() && file.isFile() && (program?file.isExecutable():file.isReadable()))return file.absoluteFilePath();}
+    return {};
+}
 QString Backend::optionalPanel() const {
-    const QString path=qEnvironmentVariable("HIVE_BEE_PANEL");
-    const QFileInfo file(path);
-    if(path.isEmpty() || !file.isAbsolute() || !file.isFile() || !file.isReadable())return {};
-    return QUrl::fromLocalFile(file.absoluteFilePath()).toString();
+    // A named file is the only one looked at, so a test or a developer copy never falls back to the installed one.
+    QStringList paths;
+    if(qEnvironmentVariableIsSet("HIVE_STINGER_PANEL"))paths={qEnvironmentVariable("HIVE_STINGER_PANEL")};
+    if(paths.isEmpty())for(const QString &folder:stingerFolders())paths.append(folder+"/HivePanel.qml");
+    const QString file=firstFile(paths,false);
+    return file.isEmpty()?QString():QUrl::fromLocalFile(file).toString();
+}
+static QString stingerProgram(){
+    if(qEnvironmentVariableIsSet("HIVE_STINGER_WINDOW"))return firstFile({qEnvironmentVariable("HIVE_STINGER_WINDOW")},true);
+    QStringList paths{QCoreApplication::applicationDirPath()+"/stinger"};
+    for(const QString &folder:stingerFolders())paths.append(folder+"/stinger");
+    return firstFile(paths,true);
+}
+bool Backend::stingerWindow() const {return !optionalPanel().isEmpty() && !stingerProgram().isEmpty();}
+bool Backend::openStingerWindow(){
+    const QString program=stingerProgram();if(program.isEmpty())return false;
+    // Started as a service, Hive would take the window down with it when it closes. A scope of its own keeps the window,
+    // and unlike a new service it keeps Hive's own surroundings (home folder, session, screen). systemd-run turns into the
+    // window itself, so its ending at once with an error means the scope could not be made: then the window is started plainly.
+    const QString runner=QStringLiteral("/usr/bin/systemd-run");
+    if(qEnvironmentVariableIsSet("INVOCATION_ID") && QFileInfo(runner).isExecutable()){
+        auto *window=new QProcess;   // on purpose owned by nobody: destroying it would end the window, which must outlive Hive
+        window->setProgram(runner);window->setArguments({"--user","--scope","--quiet","--collect","--",program});
+        window->setStandardInputFile(QProcess::nullDevice());window->setStandardOutputFile(QProcess::nullDevice());window->setStandardErrorFile(QProcess::nullDevice());
+        auto since=std::make_shared<QElapsedTimer>();since->start();
+        connect(window,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this,window,program,since](int code,QProcess::ExitStatus){
+            if(code!=0 && since->elapsed()<3000 && !QProcess::startDetached(program,{}))emit stingerWindowFailed();
+            window->deleteLater();});
+        window->start();
+        if(window->waitForStarted(2000))return true;
+        delete window;
+    }
+    return QProcess::startDetached(program,{});
 }

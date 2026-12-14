@@ -1,0 +1,9 @@
+{
+  "channels": 1,
+  "sample_rate": 24000,
+  "seconds": 1.9385833333333333,
+  "source": "Locally generated static voice effect, bundled with Stinger",
+  "runtime_commit": "cec55a5",
+  "sha256": "e970c560eefba15ee3a2bdcc446684772ed3169e0aeed811eaf421a13bdca69f",
+  "provenance": "Locally generated built-in voice plus villain effect; Mwa ha ha ha ha. Bundled static audio; no model called at playback."
+}

@@ -5,13 +5,24 @@ from pathlib import Path
 import shutil
 import subprocess
 
-CONTAINERS={'projects','ai projects','work','workspace','workspaces','repos','src','x299-projects','tools'}
-SKIP={'node_modules','target','build','dist','intermediate','binaries','saved','__pycache__','library','appdata','windows','system volume information','lost+found','vendor','venv','plugins-cache','plugins_backup','fabs','epic','steam','steamapps','models','cache','caches','dist-packages','appdata','program files','program files (x86)','windowsapps','ue_5.8','unrealengine','shaders','sandbox-vault','releases','thirdparty','third_party','megascans','__pypackages__','appcache','temp','tmp','downloads','gems','cachedata','site-packages','engine','vaultcache','deriveddatacache','trash','proc','sys','dev'}
+# What the owner adds in their own settings (discovery.json: "containers", "skip", "skip_prefixes"). Nothing of any one household is built in.
+# A host reached over SSH is sent this file with those names as a first line (_OWNER=...).
+_OWNER=globals().get('_OWNER') or {}
+CONTAINERS={'projects','work','workspace','workspaces','repos','src','tools'}|{str(n).lower() for n in _OWNER.get('containers',[])}
+SKIP_PREFIXES=('backup','system32')+tuple(str(n).lower() for n in _OWNER.get('skip_prefixes',[]))
+def configure(settings):
+    """Add the owner's own folder names (lower case) to the built-in ones, for this run."""
+    global CONTAINERS,SKIP_PREFIXES
+    SKIP.update(str(n).lower() for n in settings.get('skip',[]))
+    CONTAINERS=CONTAINERS|{str(n).lower() for n in settings.get('containers',[])}
+    SKIP_PREFIXES=SKIP_PREFIXES+tuple(str(n).lower() for n in settings.get('skip_prefixes',[]) if str(n).lower() not in SKIP_PREFIXES)
+SKIP={'node_modules','target','build','dist','intermediate','binaries','saved','__pycache__','library','appdata','windows','system volume information','lost+found','vendor','venv','plugins-cache','plugins_backup','fabs','epic','steam','steamapps','models','cache','caches','dist-packages','appdata','program files','program files (x86)','windowsapps','shaders','releases','thirdparty','third_party','megascans','__pypackages__','appcache','temp','tmp','downloads','gems','cachedata','site-packages','engine','vaultcache','deriveddatacache','trash','proc','sys','dev'}
 MARKERS={'pyproject.toml','cargo.toml','package.json','go.mod','cmakelists.txt','makefile','setup.py','dockerfile','compose.yaml','.git'}
 EXT={'.py','.sh','.ps1','.cpp','.h','.rs','.go','.ts','.js','.qml','.uproject','.uplugin','.csproj','.sln','.blend','.scad','.cs','.c','.hpp','.tsx','.jsx','.gd','.godot','.gguf','.safetensors','.onnx','.appimage'}
+SKIP.update(str(n).lower() for n in _OWNER.get('skip',[]))
 def visible(name):
     lower=name.lower()
-    return not (name.startswith(('.','$','@','#')) or lower in SKIP or lower.startswith(('backup','windows-c-final','ue_5.','system32')) or any(x in lower for x in ('private','password','credential','secret','vault','recovery','browser-profile')))
+    return not (name.startswith(('.','$','@','#')) or lower in SKIP or lower.startswith(SKIP_PREFIXES) or any(x in lower for x in ('private','password','credential','secret','vault','recovery','browser-profile')))
 def entries(folder,required=False):
     try:
         with os.scandir(folder) as stream:

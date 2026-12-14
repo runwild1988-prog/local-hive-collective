@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.request
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -35,7 +36,7 @@ def check(name, ok, detail=""):
 
 
 def ask(**request):
-    done = subprocess.run([sys.executable, str(SHARE / "bridge.py")], input=json.dumps(request), capture_output=True, text=True, timeout=90)
+    done = subprocess.run([sys.executable, "-B", str(SHARE / "bridge.py")], input=json.dumps(request), capture_output=True, text=True, timeout=90)
     try:
         return json.loads(done.stdout)
     except ValueError:
@@ -83,6 +84,10 @@ if not REAL:
         check("no network in the sandbox", False, "a connection went out")
     except OSError as off:
         check("no network in the sandbox", True, off)
+    # From here on every program this walk starts is watched: anything that reaches beyond this computer is written
+    # down (tests/netwatch.c), and bin/prove-package fails the proof if the list is not empty.
+    if Path("/proof/netwatch.so").exists():
+        os.environ.update(LD_PRELOAD="/proof/netwatch.so", NETWATCH_LOG=str(OUT / "hive-reached.log"))
 
 first = app("--view", "Chat", "--screenshot", str(OUT / "1-first-start.png"))
 check("app starts on an empty home", first.returncode == 0 and (OUT / "1-first-start.png").stat().st_size > 5000, first.stdout + first.stderr[-300:])
@@ -200,6 +205,105 @@ check("marking read can be undone", undo.get("marked", 0) > 0 and ask(op="undo",
 for view, shot in (("Home", "2-home.png"), ("Chat", "2-project.png"), ("Guide", "3-guide.png"), ("Knowledge", "4-knowledge.png"), ("Activity", "5-activity.png"), ("Briefs", "6-briefs.png")):
     run = app("--room", room, "--view", view, "--screenshot", str(OUT / shot))
     check("app opens " + view + " on the new install", run.returncode == 0 and (OUT / shot).stat().st_size > 5000, run.stdout + run.stderr[-300:])
+
+
+def smoke(run):
+    """What the app reported about itself when it closed."""
+    for line in run.stdout.splitlines():
+        try:
+            return json.loads(line)["smoke"]
+        except (ValueError, KeyError, TypeError):
+            continue
+    return {}
+
+
+# ── Stinger, when the package carries it: a page in Hive, and its own window ───────
+STINGER_PAGE, STINGER_WINDOW, STINGER_RUNTIME = Path("/usr/lib/hive/stinger/HivePanel.qml"), Path("/usr/bin/stinger"), Path("/usr/share/hive/stinger/runtime")
+
+
+def stinger_runtimes():
+    """The Stinger runtimes running for this person: process ids, from what each process says it was started as."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit() and int(entry.name) != os.getpid():
+            try:
+                started = (entry / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if any(part.endswith(b"stinger/runtime/run.py") or part == b"stinger_runtime" for part in started):
+                found.append(int(entry.name))
+    return found
+
+
+def stop_stinger_runtimes():
+    for pid in stinger_runtimes():
+        os.kill(pid, 15)
+    for _ in range(100):
+        if not stinger_runtimes():
+            break
+        time.sleep(0.1)
+
+
+def stinger_says(path):
+    """What the runtime the page started answers, asked the way the page asks: with this person's secret."""
+    try:
+        secret = (HOME / ".local/state/stinger/runtime.token").read_text().strip()
+        request = urllib.request.Request("http://127.0.0.1:47950" + path, headers={"X-Stinger-Token": secret})
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return json.loads(answer.read())
+    except (OSError, ValueError) as problem:
+        return {"problem": type(problem).__name__}
+
+
+if STINGER_PAGE.exists() or STINGER_WINDOW.exists():
+    before = set(files())
+    run = app("--room", room, "--view", "Stinger", "--wait", "9000", "--screenshot", str(OUT / "7-stinger.png"))
+    seen = smoke(run)
+    check("Hive opens the Stinger page on the new install", run.returncode == 0 and seen.get("page") == "Stinger" and seen.get("stingerLoaded") is True, seen or run.stdout + run.stderr[-300:])
+    check("Hive offers Stinger in its own window", seen.get("stingerWindow") is True and os.access(STINGER_WINDOW, os.X_OK), seen)
+    if STINGER_RUNTIME.is_dir():
+        # Nobody started a runtime: the page has to, and it has to be the empty one a new person gets.
+        running, catalog, link = stinger_runtimes(), stinger_says("/stinger/catalog"), stinger_says("/stinger/connection")
+        check("the Stinger page starts its runtime by itself, once", len(running) == 1 and "problem" not in catalog, {"running": running, "catalog": catalog})
+        answered = isinstance(catalog.get("model"), dict) and "connection" in link   # an error reply has neither and proves nothing
+        check("that runtime starts with no model, no model server and tools switched off",
+              answered and not catalog["model"].get("name") and link.get("connection") is None and catalog.get("capabilities", {}).get("tools") is not True,
+              {"model": catalog.get("model"), "connection": link, "tools on": catalog.get("capabilities", {}).get("tools")})
+        check("the runtime stays when Hive closes, for the Stinger window", len(stinger_runtimes()) == 1, stinger_runtimes())
+        stop_stinger_runtimes()
+        check("the runtime closes when asked and leaves no secret behind", not stinger_runtimes() and not (HOME / ".local/state/stinger/runtime.token").exists(),
+              {"running": stinger_runtimes(), "token": (HOME / ".local/state/stinger/runtime.token").exists()})
+
+        # The same chat in its own window: the program a person finds in their app launcher.
+        screen = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
+        with open(OUT / "stinger-window.log", "w") as log:
+            window = subprocess.Popen([str(STINGER_WINDOW)], env=screen, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            for _ in range(150):
+                if window.poll() is not None or (len(stinger_runtimes()) == 1 and "problem" not in stinger_says("/stinger/catalog")):
+                    break
+                time.sleep(0.1)
+            time.sleep(2)
+            catalog = stinger_says("/stinger/catalog")
+            check("the Stinger window starts by itself and starts its runtime", window.poll() is None and len(stinger_runtimes()) == 1 and isinstance(catalog.get("model"), dict),
+                  {"window ended with": window.poll(), "runtimes": stinger_runtimes(), "catalog": catalog, "said": (OUT / "stinger-window.log").read_text()[-300:]})
+            try:
+                again = subprocess.run([str(STINGER_WINDOW)], env=screen, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=20).returncode
+            except subprocess.TimeoutExpired:
+                again = "a second window stayed open"
+            check("starting it again does not open a second window", again == 0 and window.poll() is None and len(stinger_runtimes()) == 1, {"second start": again, "runtimes": stinger_runtimes()})
+            window.terminate()
+            try:
+                ended = window.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                window.kill()
+                ended = "had to be killed"
+            check("the Stinger window closes when asked", ended in (0, -15), ended)
+        stop_stinger_runtimes()
+    check("opening the Stinger page writes nothing outside its own folders",
+          all(f.startswith((".config/", ".local/share/", ".local/state/", ".cache/")) for f in set(files()) - before), sorted(set(files()) - before))
+else:
+    run = app("--room", room, "--view", "Stinger")
+    check("without Stinger in the package Hive has no Stinger page", smoke(run).get("page") == "Home" and smoke(run).get("stingerInstalled") is False, smoke(run) or run.stderr[-300:])
 after = ask(op="guide", room=room)
 check("Guide reports the real state", isinstance(after, list) and "No AI assistant is installed" not in [f["title"] for f in after], after)
 
@@ -218,8 +322,15 @@ else:
 # ── What is left on the person's computer ────────────────────────────────────────────
 kept = [f for f in files() if not f.startswith((".cache/", ".codex/", ".local/bin/", "standin-"))]
 expected = (".config/hive/", ".config/Hive/", ".config/systemd/user/", ".local/state/hive/", "Projects/garden")
+if STINGER_RUNTIME.is_dir():  # the page started Stinger's runtime, which keeps its own three folders
+    expected += (".config/stinger/", ".local/share/stinger/", ".local/state/stinger/")
 check("everything Hive wrote is in its own folders", all(f.startswith(expected) for f in kept), [f for f in kept if not f.startswith(expected)])
 check("private files are readable only by the owner", all(((HOME / f).stat().st_mode & 0o077) == 0 for f in kept if f.endswith((".db", ".json")) and f.startswith(".local/state/hive/")),
       [f for f in kept if f.startswith(".local/state/hive/") and (HOME / f).stat().st_mode & 0o077])
+if not REAL:
+    # The sandbox starts with these places empty, so anything in them now was left there by the package's programs.
+    # Qt keeps its own folder under /tmp when a session gives it no runtime folder; that one is expected and temporary.
+    outside = sorted(str(p) for top in ("/tmp", "/dev/shm", "/run", "/var/tmp") if Path(top).is_dir() for p in Path(top).rglob("*") if not p.is_dir())
+    check("nothing is left behind outside the home folder", not [f for f in outside if not f.startswith("/tmp/runtime-")], outside[:12])
 print(json.dumps({"kept": kept}), flush=True)
 sys.exit(1 if failed else 0)

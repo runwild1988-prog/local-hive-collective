@@ -24,14 +24,56 @@ class Bridge(unittest.TestCase):
     def test_public_shell_cannot_borrow_profile(self):
         bridge.handle(dict(op='room',action='post',room='test',value='Hello',profile=str(self.fixture.path/'profile.json'),request='one'))
         self.assertEqual(self.fixture.db.execute('SELECT sender FROM messages').fetchone()[0],'owner')
+    def test_a_visitor_pass_is_made_shown_and_ended_from_the_app(self):
+        import room,directory
+        db=self.fixture.db
+        with db:
+            db.execute("INSERT INTO rooms VALUES('other','Other')");db.execute("INSERT INTO groupsettings VALUES('other',1,3)")
+            db.executemany("INSERT INTO members VALUES('other',?,?,1,?)",[('owner','Owner',None),('c','Cara',room.digest('cara'))])
+            db.execute("INSERT INTO routes VALUES('other-route','claude','other-chat','Cara')")
+            db.execute("INSERT INTO connections VALUES('other','c','other-route','other.json')")
+        before=[r['id'] for r in bridge.handle(dict(op='room',action='summary'))['rooms']]
+        self.assertFalse(any('visitor' in r for r in bridge.handle(dict(op='room',action='summary'))['rooms']))
+        for bad in (dict(name='Joint',rooms=['test']),dict(name='',rooms=['test','other']),dict(name='Joint',rooms=['test','other'],hours=500)):
+            with self.assertRaises(ValueError):bridge.handle(dict(op='visitor-create',**bad))
+        made=bridge.handle(dict(op='visitor-create',name=' Joint work ',rooms=['test','other'],hours=2))
+        self.assertEqual(made['name'],'Joint work');self.assertTrue(made['visitor']['active']);self.assertEqual(made['visitor']['sources'],['test','other'])
+        rooms={r['id']:r for r in bridge.handle(dict(op='room',action='summary'))['rooms']}
+        self.assertEqual(sorted(rooms),sorted(before+[made['room']]))
+        self.assertTrue(rooms[made['room']]['visitor']['active']);self.assertNotIn('visitor',rooms['test'])
+        self.assertAlmostEqual(rooms[made['room']]['visitor']['expires'],__import__('time').time()+7200,delta=30)
+        # Both groups' chats are in it with connections of their own; the original groups are as they were.
+        guests=directory.connections(db,made['room']);self.assertEqual(sorted(g['route'] for g in guests),['other-route','test-route'])
+        self.assertEqual(len(directory.connections(db,'test')),1);self.assertEqual(len(directory.connections(db,'other')),1)
+        profile=str(self.fixture.path/guests[0]['profile'])
+        from types import SimpleNamespace
+        def as_guest(action,value=''):return room.run(SimpleNamespace(profile=profile,action=action,room=None,sender='',value=value,request=None,to_chat='',attach=[],evidence='',supersedes=None,before=None))
+        as_guest('inbox')
+        with self.assertRaises(ValueError):bridge.handle(dict(op='visitor-close'))
+        ended=bridge.handle(dict(op='visitor-close',room=made['room']));self.assertFalse(ended['visitor']['active'])
+        with self.assertRaisesRegex(ValueError,'pass has ended'):as_guest('inbox')
+        rooms={r['id']:r for r in bridge.handle(dict(op='room',action='summary'))['rooms']}
+        self.assertFalse(rooms[made['room']]['visitor']['active']);self.assertIsNotNone(rooms[made['room']]['visitor']['closed'])
+        with self.assertRaises(ValueError):bridge.handle(dict(op='visitor-close',room='test'))    # an ordinary group is not a pass
     def test_unsupported_commands_rejected(self):
         with self.assertRaises(ValueError):bridge.handle(dict(op='room',action='init'))
         with self.assertRaises(ValueError):bridge.handle(dict(op='shell',command='whoami'))
-    def test_bee_cannot_be_launched(self):
-        with self.assertRaisesRegex(ValueError,'not part'):bridge.handle(dict(op='worker-run',name='bee-health'))
-    def test_worker_catalog_excludes_bee(self):
+    def own_jobs(self,jobs):
+        """This person's own job settings, for one test."""
+        import worker_settings
+        path=self.path/'workers.json';path.write_text(json.dumps(jobs))
+        swap=patch.object(worker_settings,'PATH',path);swap.start();self.addCleanup(swap.stop)
+    def test_a_hidden_job_cannot_be_launched(self):
+        self.own_jobs({'private-check':{'hidden':True,'enabled':True,'rooms':['test']}})
+        with self.assertRaisesRegex(ValueError,'not part'):bridge.handle(dict(op='worker-run',name='private-check'))
+        with self.assertRaisesRegex(ValueError,'not part'):bridge.handle(dict(op='worker-run',name='no-such-job'))
+    def test_worker_catalog_leaves_out_hidden_jobs_and_shows_the_owners_words(self):
+        self.own_jobs({'private-check':{'hidden':True},'disk-check':{'kind':'file-inventory','rooms':['test'],'title':'Disk check','about':'Counts the files in one folder.','hint':7},
+                       'plain':{'host':'example.invalid'}})
         result=bridge.handle(dict(op='workers'))
-        self.assertNotIn('bee-health',[r['name'] for r in result['catalog']])
+        self.assertEqual([r['name'] for r in result['catalog']],['disk-check','plain'])
+        self.assertEqual(result['catalog'][0],dict(name='disk-check',rooms=['test'],needsMedia=False,title='Disk check',about='Counts the files in one folder.',hint=''))
+        self.assertEqual((result['catalog'][1]['title'],result['catalog'][1]['about']),('',''))      # nothing is made up for a job without words
     def test_search_and_read_document(self):
         result=bridge.handle(dict(op='knowledge',query='mesh'))
         self.assertTrue(any(r['ref']=='note/one' for r in result))

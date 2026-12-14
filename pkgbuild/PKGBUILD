@@ -1,17 +1,26 @@
 pkgname=hive
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Lets the AI assistants you already use work together on one project, on your own computer'
 arch=('x86_64')
-url='https://github.com/runwild1988-prog/hive'
+url='https://github.com/runwild1988-prog/local-hive-collective'
 license=('MIT')
-depends=('qt6-declarative' 'qt6-base' 'qt6-wayland' 'python')
-makedepends=('gcc' 'make')
-optdepends=('qrencode: show a QR code when pairing a phone' 'ffmpeg: voice recording and playback' 'superwhisper: optional voice transcription')
+depends=('qt6-declarative' 'qt6-base' 'qt6-wayland' 'python' 'hunspell' 'hunspell-en_us' 'ttf-jetbrains-mono' 'noto-fonts-emoji' 'ttf-font' 'wl-clipboard')   # wl-clipboard: "Copy invitation"; JetBrains Mono: the typeface both windows are drawn in; emoji: the picker and what assistants write; ttf-font: any font, for other signs
+makedepends=('gcc' 'make' 'pkgconf')
+optdepends=('hunspell-en_gb: spell check in British English; any other hunspell word list works the same way' 'qrencode: show a QR code when pairing a phone' 'ffmpeg: voice recording and playback' 'superwhisper: optional voice transcription' 'imagemagick: lets an assistant that answers inside a project look at an attached picture' 'libnotify: a desktop notice when a delivery needs your review' 'xdg-desktop-portal-gtk: the file choosers (attach a file, choose a model folder, find llama-server); the portal your desktop brings works the same way')
+# Stinger, the chat with a model on this computer, is built from stinger/window when the source carries it.
+if [[ -f "$(dirname "${BASH_SOURCE[0]}")/../stinger/window/CMakeLists.txt" ]]; then
+    depends+=('qt6-websockets' 'qt6-multimedia' 'qt6-svg' 'md4c')
+    makedepends+=('cmake')
+    optdepends+=('ollama: one way to run a model for Stinger; any model server on this computer works')
+fi
 options=('!debug')
 install=hive.install
 build() {
     cd "$startdir/.."
+    # Start from nothing, so the compiler and linker flags makepkg asks for apply to every file
+    # (a build left over from bin/build was made without them).
+    rm -rf build/stinger build/Makefile build/.qmake.stash build/hive build/*.o build/moc_* build/qrc_*
     bin/build
 }
 package() {
@@ -35,7 +44,35 @@ package() {
     for unit in hive-delivery.service hive-knowledge.service hive-knowledge.timer; do
         install -Dm644 "$startdir/../packaging/$unit" "$pkgdir/usr/lib/systemd/user/$unit"
     done
+    # Stinger: its window installs itself (the Hive page under /usr/lib/hive/stinger, the window as /usr/bin/stinger).
+    if [ -d "$startdir/../build/stinger" ]; then
+        DESTDIR="$pkgdir" cmake --install "$startdir/../build/stinger" --prefix /usr
+        # One package, one licence folder.
+        if [ -d "$pkgdir/usr/share/licenses/stinger" ]; then
+            install -d "$pkgdir/usr/share/licenses/hive"
+            mv "$pkgdir/usr/share/licenses/stinger" "$pkgdir/usr/share/licenses/hive/stinger"
+        fi
+    fi
+    # Its runtime: exactly the files its own list names, without its tests and notes. Nothing a test run left behind.
+    if [ -f "$startdir/../stinger/runtime/RELEASE-FILES" ]; then
+        (cd "$startdir/../stinger/runtime" && grep -v -e '^#' -e '^$' RELEASE-FILES | grep -v -e '^tests/' -e '^docs/' -e '^README' -e '^RELEASE-' | while read -r file; do
+            if [ -x "$file" ]; then mode=755; else mode=644; fi
+            install -Dm$mode "$file" "$pkgdir/usr/share/hive/stinger/runtime/$file"
+        done)
+        if [ -f "$startdir/../stinger/runtime/LICENSE" ]; then
+            install -Dm644 "$startdir/../stinger/runtime/LICENSE" "$pkgdir/usr/share/licenses/hive/stinger/RUNTIME-LICENSE"
+        fi
+    fi
     install -Dm644 "$startdir/../LICENSE" "$pkgdir/usr/share/licenses/hive/LICENSE"
     install -Dm644 "$startdir/hive.desktop" "$pkgdir/usr/share/applications/hive.desktop"
-    install -Dm644 "$startdir/../src/assets/hive-bee.png" "$pkgdir/usr/share/icons/hicolor/1024x1024/apps/hive.png"
+    # App pictures: one big PNG each. The icon theme only knows sizes up to 512, so they go where any size is found.
+    install -Dm644 "$startdir/../src/assets/hive-bee.png" "$pkgdir/usr/share/pixmaps/hive.png"
+    for picture in "$pkgdir"/usr/share/icons/hicolor/*/apps/*.png; do
+        [ -f "$picture" ] || continue
+        case "$(basename "$(dirname "$(dirname "$picture")")")" in
+            16x16|22x22|24x24|32x32|36x36|48x48|64x64|72x72|96x96|128x128|192x192|256x256|384x384|512x512) ;;
+            *) install -Dm644 "$picture" "$pkgdir/usr/share/pixmaps/$(basename "$picture")"; rm "$picture" ;;
+        esac
+    done
+    find "$pkgdir/usr/share/icons" -depth -type d -empty -delete 2>/dev/null || true
 }

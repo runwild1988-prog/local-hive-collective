@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtCore
+import QtQml.Models
 
 ApplicationWindow {
     id: app
@@ -88,7 +89,7 @@ ApplicationWindow {
     // ── Where you are ────────────────────────────────────────────────────────
     // Main views: Home, Chat, Knowledge, Workers, Activity. Pages opened from them: Record, Result, Settings, NewProject.
     // Welcome is shown once, on a computer where Hive has not been set up yet.
-    readonly property string beePanelSource:backend.optionalPanel
+    readonly property string stingerSource:backend.optionalPanel
     property string page:"Chat"
     property bool started:false      // false until we know this install is set up
     property string ownerName:""     // the person this install belongs to
@@ -148,7 +149,7 @@ ApplicationWindow {
     property bool showAllSources:false
     property bool chatSearchOpen:false
     property int composerHeight:0
-    property string ccw:backend.preference("ccw")
+    property string shortcut:backend.preference("shortcut")
     property bool rich:backend.preference("plainMessages")!=="1"
 
     readonly property var selectedRoom:summary.rooms.find(r=>r.id===roomId) || ({claims:[],issues:[],responders:[]})
@@ -164,10 +165,9 @@ ApplicationWindow {
     readonly property var kindLabels:({"update":qsTr("Post only"),"read-notice":qsTr("Notice"),"claim":qsTr("Task claimed"),"finish":qsTr("Task done"),"release":qsTr("Task released")})
     readonly property var stateLabels:({"queued":qsTr("queued"),"sending":qsTr("sending"),"waiting":qsTr("working on it"),"replied":qsTr("replied"),"read":qsTr("read"),"unconfirmed":qsTr("no reply yet"),"expired":qsTr("expired"),"dismissed":qsTr("dismissed"),"cancelled":qsTr("cancelled"),"failed":qsTr("failed"),"uncertain":qsTr("uncertain")})
     readonly property var serviceLabels:({"common-room-replies.service":qsTr("Message dispatcher"),"common-room-widget.service":qsTr("Floating bee"),"hivedot-sync.timer":qsTr("Knowledge refresh"),"hivedot-discovery.timer":qsTr("Project discovery")})
-    readonly property var workerInfo:({
-        "orange-pi-health":[qsTr("Orange Pi check"),qsTr("Reads the Orange Pi's status page and reports whether the PC heartbeat is current.")],
-        "video-export-qa":[qsTr("Video export check"),qsTr("Checks a finished export against its approved handoff file.")],
-        "x299-video-decode":[qsTr("Video decode on X299"),qsTr("Decodes a final video on the X299 server to confirm it plays end to end.")]})
+    // A checking job's title, description and hint are whatever its owner wrote in their own job settings; without them its name is shown.
+    function workerEntry(name){return (app.workers.catalog || []).find(w=>w.name===name) || ({name:name})}
+    function workerTitle(name){return workerEntry(name).title || name}
 
     // ── Small helpers ───────────────────────────────────────────────────────
     // How one assistant stands on a request. A request its assistant named as answered by another reply says which one.
@@ -210,9 +210,20 @@ ApplicationWindow {
     function api(tag,data){return backend.request(tag,data)}
     function submit(action,data){
         // Every change goes through here, so the app always knows which change a reply belongs to.
+        if(["start-project","visitor-create","delete"].includes(action) && briefKeepsProject(""))return false
         if(!api("command",data)){say(qsTr("Please wait for the current change to finish"),true);return false}
         commandAction=action;commandRoom=data.room || roomId;sentText=String(data.value || "");sentFiles=JSON.stringify(data.attach || []);busy=true;say("")
         return true
+    }
+    // A visitor pass: one temporary room where the chats of several groups work together.
+    property var passChosen:[]
+    function openPass(){passChosen=(roomId && !selectedRoom.visitor)?[roomId]:[];passName.text="";passHours.currentIndex=2;passDialog.open()}
+    function passFrom(v){return (v.sources || []).map(id=>(summary.rooms.find(r=>r.id===id) || {}).name || qsTr("a deleted group")).join(" + ")}
+    function passEnds(v){return new Date(v.expires*1000).toLocaleString(Qt.locale(),"ddd d MMM, HH:mm")}
+    function passLine(group){
+        let v=group.visitor;if(!v)return ""
+        if(!v.active)return qsTr("This visitor pass has ended. It brought together %1. Their chats can no longer read or post here; the conversation is yours to keep or delete.").arg(passFrom(v))
+        return qsTr("Visitor pass: the chats of %1 work together here until %2. Their own groups are unchanged.").arg(passFrom(v)).arg(passEnds(v))
     }
     function command(action,extra,room){return submit(action,Object.assign({op:"room",action:action,room:room || roomId},extra || {}))}
     function refresh(){
@@ -261,6 +272,7 @@ ApplicationWindow {
         function onVoiceTiming(seconds,remaining){app.voiceSeconds=seconds;app.voiceRemaining=remaining}
         function onVoiceText(text){if(app.voiceRoom===app.roomId){composer.text+=(composer.text && !composer.text.endsWith(" ")?" ":"")+text;composer.forceActiveFocus()}}
         function onVoiceError(text){app.spokenQueue=[];app.readReplies=false;app.say(text,true)}
+        function onStingerWindowFailed(){app.say(qsTr("The Stinger window could not be opened."),true)}
         function onVoiceChanged(){if(backend.voiceState==="idle")Qt.callLater(app.nextSpoken)}
     }
     function send(){if(backend.voiceState==="recording" || backend.voiceState==="transcribing")return;if(!requestId)requestId=Date.now()+"-"+Math.random();saveDraft();command(quiet.checked?"update":"post",{value:composer.text,attach:files,request:requestId})}
@@ -286,6 +298,7 @@ ApplicationWindow {
         if(!trail.length){if(subPage)setPage("Chat");return}
         saveDraft()
         let place=trail[trail.length-1],leaving=snapshot()
+        if(place.room && briefKeepsProject(place.room))return
         trail=trail.slice(0,-1)
         if(leaving.page!=="Settings" && leaving.page!=="NewProject")ahead=ahead.concat([leaving])
         restore(place)
@@ -294,41 +307,64 @@ ApplicationWindow {
         if(busy || !ahead.length)return
         saveDraft()
         let place=ahead[ahead.length-1],leaving=snapshot()
+        if(place.room && briefKeepsProject(place.room))return
         ahead=ahead.slice(0,-1);trail=trail.concat([leaving])
         restore(place)
     }
     function setPage(name){
         if(name==="Heretic" && !jokerMode)name="Home"
-        if(name==="Bee" && !beePanelSource)name="Home"
+        if(name==="Stinger" && !stingerSource)name="Home"
         page=name
         if(name==="Home")loadHome()
-        if(name==="Briefs")api("briefs",{op:"briefs",room:roomId})
+        if(name==="Briefs")api("briefs/"+roomId,{op:"briefs",room:roomId})
         if(name==="Knowledge")search()
         if(name==="Workers")api("workers",{op:"workers"})
         if(name==="Activity")api("health",{op:"health"})
         if(name==="Chat" && roomId && found===null)loadHistory()
     }
+    function openStingerWindow(){if(!backend.openStingerWindow())say(qsTr("The Stinger window could not be opened."),true)}
     function showPage(name){if(name===page || !started)return;saveDraft();remember();say("");setPage(name)}
     Timer {id:latestSettle;interval:120;onTriggered:{feed.forceLayout();feed.positionViewAtEnd()}}
     // ── Briefs: long documents kept with a project ─────────────────────────────────
     property var briefs:[]
     property var brief:({id:"",revision:0})     // the one open in the editor; no id means not saved yet
     property bool briefDirty:false
+    property var briefSaved:({title:"",body:""})   // the open brief's text as it is stored; empty for one not saved yet
+    property var briefSent:null                   // what a running save is storing
+    property string briefLoading:""               // the one fetch whose answer may fill the editor
+    property int briefFetches:0
+    // Unsaved means: the text differs from what is stored. However it changed (typing, the right-click menu, a spelling fix, undo).
+    // An unsaved brief belongs to the project it was written in. Nothing may move the window to another project while
+    // one is open: not the project list, not Back or Forward, not creating or deleting a project.
+    function briefKeepsProject(id){
+        if(!briefDirty || id===roomId)return false
+        say(qsTr("Your brief has unsaved changes. Save it, or discard them, before switching projects."),true);return true
+    }
+    function briefEdited(){
+        briefDirty=briefTitle.text.trim()!==briefSaved.title || briefBody.length!==briefSaved.body.length || briefBody.text!==briefSaved.body
+        if(briefDirty)briefLoading=""   // a brief still on its way must not replace what was just written
+    }
     function openBriefs(){if(!roomId || !started)return;saveDraft();remember();say("");setPage("Briefs")}
     function newBrief(text){
         if(briefDirty && !text){say(qsTr("This brief has unsaved changes. Save it first, or choose Discard changes."),true);return}
-        brief={id:"",revision:0};briefTitle.text="";briefBody.text=text || "";briefDirty=!!text;briefTitle.forceActiveFocus()
+        briefLoading="";brief={id:"",revision:0};briefSaved={title:"",body:""};briefTitle.text="";briefBody.text=text || "";briefEdited();briefTitle.forceActiveFocus()
     }
     function openBrief(id){
         if(briefDirty){say(qsTr("This brief has unsaved changes. Save it first, or choose Discard changes."),true);return}
-        api("brief-open",{op:"brief-open",room:roomId,id:id})
+        // Each fetch has its own name, and only the latest one asked for may fill the editor.
+        briefLoading="brief-open/"+(++briefFetches);api(briefLoading,{op:"brief-open",room:roomId,id:id})
     }
-    function discardBrief(){briefDirty=false;if(brief.id)openBrief(brief.id);else newBrief()}
+    function discardBrief(){
+        // Back to the stored text at once, so nothing on screen is called saved that is not; then the newest version is fetched.
+        if(!brief.id){briefTitle.text="";briefBody.text="";newBrief();return}
+        briefTitle.text=briefSaved.title;briefBody.text=briefSaved.body;briefEdited();openBrief(brief.id)
+    }
     function saveBrief(ask){
         let title=briefTitle.text.trim()
         if(!briefDirty && brief.id){if(ask)submit("brief-ask",{op:"brief-ask",room:roomId,id:brief.id,revision:brief.revision,title:title,characters:briefBody.length});return}
         let data={op:"brief-save",room:roomId,title:title,body:briefBody.text,ask:!!ask}
         if(brief.id){data.id=brief.id;data.base_revision=brief.revision}
+        briefSent={title:title,body:data.body}   // what this save stores; anything typed while it runs is still unsaved afterwards
         submit("brief-save",data)
     }
     function composerToBrief(){
@@ -337,6 +373,8 @@ ApplicationWindow {
     }
     // ── Home: what needs you, then who is doing what ──────────────────────────────────
     property var homeFindings:[]        // install-level findings from the Guide's checks (no assistant, delivery stopped, old backups)
+    property string homeCheckFailed:""  // why the last of those checks gave no answer; the findings above are then from before, or none
+    property string summaryFailed:""    // why the list of projects could not be read; what Home shows of them is then from before, or nothing
     function plural(n,one,many){return (n===1?one:many).arg(n)}
     readonly property var homeProjects:sortedRooms.map(r=>{
         let targets=r.wakeTargets || [],first=t=>String(t).split(" · ")[0]
@@ -350,7 +388,9 @@ ApplicationWindow {
             :targets.length?qsTr("Latest request answered"):qsTr("Quiet")
         return {id:r.id,name:r.name,unread:unread(r.id),ago:ago(r.last),status:status,tasks:tasks.slice(0,4),more:Math.max(0,tasks.length-4),stuck:stuck,working:working.length}
     })
-    readonly property var homeNeeds:homeFindings
+    readonly property var homeNeeds:(homeCheckFailed?[{level:"problem",title:qsTr("Hive could not check this computer"),detail:qsTr("%1 What is shown here may be out of date.").arg(homeCheckFailed),go:"check-again",label:qsTr("Check again")}]:[])
+        .concat(summaryFailed?[{level:"problem",title:qsTr("Hive could not read your projects"),detail:qsTr("%1 What is shown here may be out of date.").arg(summaryFailed),go:"check-again",label:qsTr("Check again")}]:[])
+        .concat(homeFindings)
         .concat(homeProjects.filter(p=>p.stuck).map(p=>({level:"problem",title:p.name+": "+p.status,detail:qsTr("The assistant may have been closed or signed out. Review it: retry, or dismiss it if it no longer matters."),go:"Activity",label:qsTr("Review")})))
         .concat(homeProjects.filter(p=>p.unread).map(p=>({level:"tip",title:plural(p.unread,qsTr("%1 new message in "),qsTr("%1 new messages in "))+p.name,detail:p.working?qsTr("Assistants are still working there."):qsTr("Written since you last looked."),room:p.id,label:qsTr("Read")})))
     // Asks again which assistants are installed, without restarting Hive.
@@ -363,6 +403,7 @@ ApplicationWindow {
     function homeGo(item){
         if(item.room)openRoom(item.room)
         else if(signInFor(item.go))signIn(signInFor(item.go))
+        else if(item.go==="check-again"){loadHome();refresh()}
         else if(item.go==="assistants")showAssistants()
         else if(item.go==="new")editGroup(true)
         else if(item.go==="settings")editGroup(false)
@@ -372,6 +413,8 @@ ApplicationWindow {
 
     function enterRoom(id){
         unreadOnly=false;found=null;chatSearchOpen=false;noOlder=false;loadingOlder=false;previewText=""
+        // The brief editor shows one project's briefs. Leaving the project empties it (a brief with unsaved changes never gets this far).
+        if(id!==roomId && !briefDirty){briefLoading="";briefs=[];brief={id:"",revision:0};briefSaved={title:"",body:""};briefTitle.text="";briefBody.text="";briefEdited()}
         roomId=id;roomName=summary.rooms.find(r=>r.id===id)?.name || id
         loadingDraft=true
         let draft=backend.draft(id)
@@ -384,8 +427,7 @@ ApplicationWindow {
     function openRoom(id){
         if(busy){say(qsTr("Please wait for the current change to finish"),true);return}
         if((id===roomId && page==="Chat") || !started)return
-        if(briefDirty && id!==roomId){say(qsTr("Your brief has unsaved changes. Save it, or discard them, before switching projects."),true);return}
-        if(id!==roomId){briefs=[];brief={id:"",revision:0};briefTitle.text="";briefBody.text=""}
+        if(briefKeepsProject(id))return
         saveDraft();remember();enterRoom(id);page="Chat"
     }
     function editGroup(create){
@@ -438,7 +480,7 @@ ApplicationWindow {
         function onNavigate(room,view,chat){
             if(app.busy){app.say(qsTr("Please wait for the current change to finish"),true);return}
             if(room)app.openRoom(room)
-            if(["Home","Chat","Knowledge","Workers","Activity","Heretic","Bee"].includes(view))app.showPage(view)
+            if(["Home","Chat","Knowledge","Workers","Activity","Heretic","Stinger"].includes(view))app.showPage(view)
             if(view==="Settings")app.editGroup(false)
             if(chat && !composer.text.startsWith("@"+chat+" "))composer.text="@"+chat+" "+composer.text
         }
@@ -454,7 +496,8 @@ ApplicationWindow {
                 return
             }
             if(tag==="home"){
-                if(Array.isArray(value)){app.homeFindings=value;if(signInWatch.running && !value.some(f=>app.signInFor(f.go)))signInWatch.stop()}
+                if(Array.isArray(value)){app.homeFindings=value;app.homeCheckFailed="";if(signInWatch.running && !value.some(f=>app.signInFor(f.go)))signInWatch.stop()}
+                else app.homeCheckFailed=String((value && value.error) || qsTr("The check gave no answer."))
                 return
             }
             if(tag==="sign-in"){
@@ -462,10 +505,14 @@ ApplicationWindow {
                 app.say(qsTr("A terminal window opened for %1's sign-in. Waiting requests are sent by themselves once you are signed in.").arg(value.name || ""))
                 signInWatch.left=60;signInWatch.restart();return
             }
-            if(tag==="briefs"){if(Array.isArray(value))app.briefs=value;return}
-            if(tag==="brief-open"){
+            if(tag.startsWith("briefs/")){if(Array.isArray(value) && tag==="briefs/"+app.roomId)app.briefs=value;return}   // a list for a project left meanwhile is dropped
+            if(tag.startsWith("brief-open/")){
+                // An answer that is no longer waited for (a newer click, a new brief, new writing, another project) changes nothing.
+                if(tag!==app.briefLoading)return
+                app.briefLoading=""
                 if(value.error){app.say(value.error,true);return}
-                app.brief={id:value.id,revision:value.revision};briefTitle.text=value.title;briefBody.text=value.text;app.briefDirty=false;return
+                app.brief={id:value.id,revision:value.revision};app.briefSaved={title:String(value.title || "").trim(),body:String(value.text || "")}
+                briefTitle.text=value.title;briefBody.text=value.text;app.briefEdited();return
             }
             if(tag==="connectors"){app.connectors=value.error?{available:false,chats:[]}:value;return}
             if(tag==="context"){app.projects=value.projects || ({});if(value.owner)app.ownerName=value.owner;return}
@@ -497,15 +544,16 @@ ApplicationWindow {
                 }
                 return
             }
-            if(value.error){app.say(value.error,true);return}
+            if(value.error){if(tag==="summary")app.summaryFailed=String(value.error);app.say(value.error,true);return}
             if(tag==="summary"){
+                app.summaryFailed=""
                 // An unchanged answer is not applied again: every list that shows it would be rebuilt for nothing.
                 if(json!==app.summaryText){app.summaryText=json;app.summary=value}
                 if(!app.roomId && value.rooms.length){
                     let last=backend.preference("lastRoom")
                     let first=(typeof initialRoom!=="undefined" && value.rooms.some(r=>r.id===initialRoom))?initialRoom:(value.rooms.some(r=>r.id===last)?last:app.sortedRooms[0].id)
                     app.enterRoom(first)
-                    if(!app.initialDone && typeof initialView!=="undefined" && ["Knowledge","Workers","Activity","Heretic","Bee"].includes(initialView))app.setPage(initialView)
+                    if(!app.initialDone && typeof initialView!=="undefined" && ["Knowledge","Workers","Activity","Heretic","Stinger"].includes(initialView))app.setPage(initialView)
                     if(!app.initialDone && typeof initialView!=="undefined" && initialView==="Settings")app.editGroup(false)
                     if(!app.initialDone && typeof initialChat!=="undefined" && initialChat && !composer.text.startsWith("@"+initialChat+" "))composer.text="@"+initialChat+" "+composer.text
                     app.initialDone=true
@@ -556,6 +604,10 @@ ApplicationWindow {
             if(tag==="command"){
                 let did=app.commandAction
                 if(value.id && ["post","update"].includes(did) && app.roomId===app.commandRoom && composer.text===app.sentText && JSON.stringify(app.files)===app.sentFiles){composer.clear();app.files=[];app.requestId="";app.saveDraft()}
+                if(did==="visitor-create" && value.room){
+                    app.summaryText="";app.summary=Object.assign({},app.summary,{rooms:app.summary.rooms.concat([{id:value.room,name:value.name,claims:[],issues:[],responders:[],visitor:value.visitor}])})
+                    app.enterRoom(value.room);app.page="Chat";composer.forceActiveFocus()
+                }
                 if(did==="start-project"){
                     app.summaryText="";app.summary=Object.assign({},app.summary,{rooms:app.summary.rooms.concat([{id:value.room,name:value.name,claims:[],issues:[],responders:[]}])})
                     app.trail=[];app.ahead=[]
@@ -564,8 +616,14 @@ ApplicationWindow {
                     app.api("context",{op:"context"})
                 }
                 if(did==="configure" && app.page==="Settings")app.back()
+                if(did==="invite" && value.text)backend.copy(value.text)   // the board may hand the words back instead of using a clipboard program
                 if(did==="connect" || did==="disconnect")app.api("connectors",{op:"connectors",room:app.commandRoom})
-                if(did==="brief-save"){app.brief={id:value.id,revision:value.revision};app.briefDirty=false;app.api("briefs",{op:"briefs",room:app.commandRoom})}
+                if(did==="brief-save"){
+                    // Only the text that was sent is saved. Words added while the save ran stay marked unsaved, so closing cannot drop them.
+                    app.brief={id:value.id,revision:value.revision}
+                    if(app.briefSent)app.briefSaved=app.briefSent
+                    app.briefSent=null;app.briefEdited();app.api("briefs/"+app.commandRoom,{op:"briefs",room:app.commandRoom})
+                }
                 if(did==="delete"){
                     app.trail=app.trail.filter(p=>p.room!==app.commandRoom);app.ahead=[]
                     app.roomId="";app.roomName="";app.messages=[];app.page="Chat"
@@ -573,11 +631,14 @@ ApplicationWindow {
                 }
                 app.refresh()
                 app.say(value.warning || (did==="start-project"?(value.kickoff?qsTr("Project created and the first message is on its way to the team."):qsTr("Project created."))
+                    :did==="visitor-create"?qsTr("The shared room is ready and ends %1. Say here what the teams should work on; nothing from their own groups was copied in.").arg(value.visitor?app.passEnds(value.visitor):"")
+                    :did==="visitor-close"?qsTr("Visitor pass ended. The chats can no longer read or post there; the conversation is kept.")
                     :did==="invite"?qsTr("Invitation copied. Paste it into that chat.")
                     :did==="delete"?qsTr("Group deleted. Its indexed knowledge is kept.")
                     :did==="dismiss-expired"?qsTr("Dismissed %1 expired alerts. Their history is kept.").arg(value.dismissed || 0)
                     :["mark-room","mark-all"].includes(did)?qsTr("Marked %1 messages read.").arg(value.marked || 0)
                     :did==="ack"?qsTr("Marked read.")
+                    :did==="brief-save" && app.briefDirty?qsTr("Saved as version %1. What you typed after that is not saved yet.").arg(value.revision)
                     :did==="brief-save"?(value.asked?qsTr("Saved as version %1, and the team was asked to work from it.").arg(value.revision):qsTr("Saved as version %1. Nobody was woken.").arg(value.revision))
                     :did==="brief-ask"?qsTr("The team was asked to work from version %1.").arg(value.revision)
                     :did==="connect"?qsTr("%1 is connected. Restart that chat and it has Hive's tools.").arg(value.chat)
@@ -593,7 +654,7 @@ ApplicationWindow {
             if(tag==="note"){noteDialog.close();noteText.clear();noteEvidence.clear();app.say(qsTr("Note saved."));if(app.page==="Knowledge")app.search()}
             if(tag==="document"){app.remember();app.record=value;app.page="Record"}
             if(tag==="health")app.health=value
-            if(tag==="workers")app.workers=value
+            if(tag==="workers")app.workers=Object.assign({catalog:[],reports:[]},value)   // the page counts on both lists being there
             if(tag==="worker-run"){app.remember();app.selectedReport=value;app.page="Result";app.api("workers",{op:"workers"})}
         }
     }
@@ -603,6 +664,43 @@ ApplicationWindow {
         id:actionControl;flat:true;hoverEnabled:true;leftPadding:12;rightPadding:12;implicitHeight:36
         contentItem:Text {text:actionControl.text;font:actionControl.font;textFormat:Text.PlainText;elide:Text.ElideRight;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter;color:!actionControl.enabled?"#64718a":actionControl.highlighted?app.theme.cyan:app.theme.text}
         background:Rectangle {radius:7;color:actionControl.down?"#29334c":actionControl.highlighted?"#202b40":actionControl.hovered?"#1c2334":"transparent";border.color:actionControl.activeFocus?app.theme.cyan:actionControl.highlighted?"#44577b":"transparent";Behavior on color {ColorAnimation {duration:120}}}
+    }
+    // A box for writing in: unknown words are underlined, right-click offers corrections and the usual
+    // cut / copy / paste, and where takesFiles is set a picture or copied files on the clipboard become attachments.
+    component Writing:TextArea {
+        id:box
+        property bool takesFiles:false
+        property var word:({})
+        signal filesPasted(var paths)
+        function pasteAnything(){let got=takesFiles?backend.clipboardFiles():[];if(got.length)filesPasted(got);else paste();return got.length>0}
+        function replaceWord(text){let w=word;if(!w.word)return;remove(w.start,w.end);insert(w.start,text);cursorPosition=w.start+text.length;word={}}
+        Component.onCompleted:backend.spellCheck(textDocument)
+        onCursorPositionChanged:backend.caretMoved(textDocument,cursorPosition)
+        Keys.onPressed:event=>{if(takesFiles && event.matches(StandardKey.Paste)){let got=backend.clipboardFiles();if(got.length){filesPasted(got);event.accepted=true}}}
+        // The word asked about is the one under the right-click; from the keyboard's menu key it is the one at the caret.
+        function ask(position,x,y){word=backend.wordAt(textDocument,position);writingMenu.popup(x,y)}
+        TapHandler {acceptedButtons:Qt.RightButton;onTapped:(eventPoint,button)=>box.ask(box.positionAt(eventPoint.position.x,eventPoint.position.y),eventPoint.position.x,eventPoint.position.y)}
+        Keys.onMenuPressed:ask(cursorPosition,cursorRectangle.x,cursorRectangle.y+cursorRectangle.height)
+        ContextMenu.menu:null
+        Menu {
+            id:writingMenu;objectName:"writingMenu"
+            Instantiator {
+                model:box.word.suggestions || []
+                delegate:MenuItem {required property string modelData;text:modelData;font.bold:true;onTriggered:box.replaceWord(modelData)}
+                onObjectAdded:(index,object)=>writingMenu.insertItem(index,object)
+                onObjectRemoved:(index,object)=>writingMenu.removeItem(object)
+            }
+            MenuItem {visible:!!box.word.wrong && (box.word.suggestions || []).length===0;height:visible?implicitHeight:0;enabled:false;text:qsTr("No suggestions")}
+            MenuItem {objectName:"learnWord";visible:!!box.word.wrong;height:visible?implicitHeight:0;text:qsTr("Add “%1” to my words").arg(box.word.word || "");onTriggered:{backend.learnWord(box.word.word);box.word={}}}
+            MenuSeparator {visible:!!box.word.wrong;height:visible?implicitHeight:0}
+            MenuItem {text:qsTr("Cut");enabled:box.selectedText.length>0 && !box.readOnly;onTriggered:box.cut()}
+            MenuItem {text:qsTr("Copy");enabled:box.selectedText.length>0;onTriggered:box.copy()}
+            MenuItem {objectName:"pasteItem";text:qsTr("Paste");enabled:!box.readOnly;onTriggered:box.pasteAnything()}
+            MenuItem {text:qsTr("Select all");enabled:box.length>0;onTriggered:box.selectAll()}
+            MenuSeparator {}
+            MenuItem {objectName:"spellToggle";visible:backend.spellReady;height:visible?implicitHeight:0;checkable:true;checked:backend.spelling;text:qsTr("Check spelling (%1)").arg(backend.spellLanguage);onTriggered:backend.spelling=checked}
+            MenuItem {objectName:"spellMissing";visible:!backend.spellReady;height:visible?implicitHeight:0;text:qsTr("Spell check needs a word list. Copy the install command");onTriggered:{backend.copy("sudo pacman -S hunspell-en_us");app.say(qsTr("Copied. Paste it into a terminal, then reopen Hive."))}}
+        }
     }
     component Card:Rectangle {color:app.theme.panel;radius:9;border.color:app.theme.line}
     component Heading:Label {font.pixelSize:19;font.bold:true;topPadding:6}
@@ -661,7 +759,7 @@ ApplicationWindow {
             Small {text:qsTr("Missing one? Open it, then refresh:")}
             Action {visible:app.providerRevision>=0 && backend.providerAvailable("claude");text:qsTr("Claude");onClicked:backend.openProvider("claude")}
             Action {visible:app.providerRevision>=0 && backend.providerAvailable("codex");text:qsTr("GPT / Codex");onClicked:backend.openProvider("codex")}
-            Action {visible:app.providerRevision>=0 && backend.providerAvailable("grok");text:qsTr("Grok Bot");onClicked:backend.openProvider("grok")}
+            Action {visible:app.providerRevision>=0 && backend.providerAvailable("grok");text:qsTr("Grok");onClicked:backend.openProvider("grok")}
             Action {text:qsTr("Refresh list");onClicked:{app.refreshingCatalog=true;app.api("settings",{op:"room",action:"settings",room:app.roomId})}}
         }
         Label {text:qsTr("Add built-in helpers");font.bold:true}
@@ -708,7 +806,7 @@ ApplicationWindow {
                     Action {objectName:"reduceMotion";text:app.reducedMotion?qsTr("Still"):qsTr("Motion");highlighted:app.reducedMotion;onClicked:app.reducedMotion=!app.reducedMotion;Accessible.name:qsTr("Toggle reduced motion")}
                 }
                 GridLayout {Layout.fillWidth:true;columns:2;rowSpacing:0;columnSpacing:4
-                    Repeater {model:app.beePanelSource?["Home","Chat","Knowledge","Workers","Activity","Bee"]:["Home","Chat","Knowledge","Workers","Activity"]
+                    Repeater {model:app.stingerSource?["Home","Chat","Knowledge","Workers","Activity","Stinger"]:["Home","Chat","Knowledge","Workers","Activity"]
                         Action {
                             required property string modelData
                             objectName:"nav"+modelData;Layout.fillWidth:true;Layout.columnSpan:modelData==="Home"?2:1;implicitHeight:40
@@ -735,7 +833,7 @@ ApplicationWindow {
                             ColumnLayout {Layout.fillWidth:true;spacing:2
                                 Label {Layout.fillWidth:true;text:modelData.name;textFormat:Text.PlainText;elide:Text.ElideRight;font.bold:app.unread(modelData.id)>0}
                                 Small {Layout.fillWidth:true;elide:Text.ElideRight;maximumLineCount:1;wrapMode:Text.NoWrap
-                                    text:(modelData.issues.length?modelData.issues.length+" "+qsTr("to review"):(modelData.responders.length?modelData.responders.join(", "):qsTr("No automatic replies")))+(app.ago(modelData.last)?"  ·  "+app.ago(modelData.last):"")}
+                                    text:(modelData.visitor?(modelData.visitor.active?qsTr("Visitor pass · "):qsTr("Pass ended · ")):"")+(modelData.issues.length?modelData.issues.length+" "+qsTr("to review"):(modelData.responders.length?modelData.responders.join(", "):qsTr("No automatic replies")))+(app.ago(modelData.last)?"  ·  "+app.ago(modelData.last):"")}
                             }
                             WorkBee {count:app.activeClaims(modelData.id).length}
                             Rectangle {visible:app.unread(modelData.id)>0;color:app.theme.cyan;radius:10;implicitWidth:Math.max(22,badge.implicitWidth+12);implicitHeight:20
@@ -751,9 +849,9 @@ ApplicationWindow {
                 }
                 RowLayout {Layout.fillWidth:true
                     Action {objectName:"guideButton";text:qsTr("? Guide");ToolTip.visible:hovered;ToolTip.text:qsTr("F1");onClicked:guide.open()}
-                    Action {text:qsTr("App settings");onClicked:{ccwAddress.text=app.ccw;plainMessages.checked=!app.rich;appSettings.open()}}
+                    Action {text:qsTr("App settings");onClicked:{shortcutAddress.text=app.shortcut;plainMessages.checked=!app.rich;appSettings.open()}}
                     Item {Layout.fillWidth:true}
-                    Action {visible:!!app.ccw;text:qsTr("Open CCW ↗");onClicked:if(!backend.open(app.ccw))app.say(qsTr("CCW could not be opened"),true)}
+                    Action {visible:!!app.shortcut;text:qsTr("Open shortcut ↗");onClicked:if(!backend.open(app.shortcut))app.say(qsTr("The shortcut could not be opened"),true)}
                 }
             }
         }
@@ -771,7 +869,7 @@ ApplicationWindow {
                         text:app.page==="Chat"?app.roomName:app.page==="Record"?qsTr("Knowledge record"):app.page==="Result"?qsTr("Worker result"):app.page==="Settings"?qsTr("Settings · %1").arg(app.roomName):app.page==="NewProject"?qsTr("New project"):app.page==="Welcome"?qsTr("Welcome to Hive"):qsTr(app.page)}
                     Small {Layout.fillWidth:true;elide:Text.ElideRight;maximumLineCount:1;wrapMode:Text.NoWrap
                         text:app.page==="Chat"?qsTr("hive / chat  ·  shared context, existing conversations")
-                            :app.page==="Bee"?(beePanel.item && beePanel.item.windowSubtitle!==undefined?beePanel.item.windowSubtitle:qsTr("Local test chat and tasks · regular Bee stays separate"))
+                            :app.page==="Stinger"?(stingerPanel.item && stingerPanel.item.windowSubtitle!==undefined?stingerPanel.item.windowSubtitle:qsTr("Chat with a model on this computer"))
                             :app.page==="Heretic"?qsTr("Cloud coding · choose a model and work here.")
                             :app.page==="Home"?qsTr("What needs you first, then who is doing what.")
                             :app.page==="Briefs"?qsTr("Long documents kept with %1").arg(app.roomName)
@@ -784,8 +882,10 @@ ApplicationWindow {
                 }
                 Action {visible:app.page==="Chat";text:app.chatSearchOpen?qsTr("Close search"):qsTr("Search chat");enabled:!!app.roomId;onClicked:{if(app.chatSearchOpen)app.closeChatSearch();else{app.chatSearchOpen=true;chatSearch.forceActiveFocus()}}}
                 Action {objectName:"openBriefs";visible:app.page==="Chat";text:qsTr("Briefs");enabled:!!app.roomId;ToolTip.visible:hovered;ToolTip.text:qsTr("Long documents kept with this project");onClicked:app.openBriefs()}
+                Action {objectName:"visitorPass";visible:app.page==="Chat" && app.summary.rooms.filter(r=>!r.visitor).length>1;text:qsTr("Visitor pass");enabled:!app.busy;ToolTip.visible:hovered;ToolTip.text:qsTr("Bring this group and another together in one temporary room");onClicked:app.openPass()}
                 Action {visible:app.page==="Chat";text:qsTr("Group settings");enabled:!app.busy && !!app.roomId;onClicked:app.editGroup(false)}
-                Action {visible:!app.subPage && app.started;text:qsTr("Refresh");onClicked:{if(app.page==="Bee" && beePanel.item){beePanel.item.refresh();return;}app.refresh();if(app.page==="Knowledge")app.search()}}
+                Action {objectName:"stingerWindow";visible:app.page==="Stinger" && backend.stingerWindow;text:qsTr("Open in its own window");ToolTip.visible:hovered;ToolTip.text:qsTr("Keep this chat beside Hive. Both show the same conversations.");onClicked:app.openStingerWindow()}
+                Action {visible:!app.subPage && app.started;text:qsTr("Refresh");onClicked:{if(app.page==="Stinger"){if(stingerPanel.item && stingerPanel.item.refresh)stingerPanel.item.refresh();return;}app.refresh();if(app.page==="Knowledge")app.search()}}
             }
             Rectangle {
                 visible:!!app.notice;Layout.fillWidth:true;implicitHeight:noticeRow.implicitHeight+12;color:app.noticeIsError?"#3d2039":"#1b3040";radius:8
@@ -797,18 +897,25 @@ ApplicationWindow {
             }
 
             Loader {
-                id:beePanel;objectName:"beePanel";visible:app.page==="Bee";Layout.fillWidth:true;Layout.fillHeight:true
+                id:stingerPanel;objectName:"stingerPanel";visible:app.page==="Stinger";Layout.fillWidth:true;Layout.fillHeight:true
                 // Once opened, retain the connection and draft when navigating away.
                 property bool opened:false
                 onVisibleChanged:if(visible)opened=true
-                active:opened && !!app.beePanelSource;source:active?app.beePanelSource:""
+                active:opened && !!app.stingerSource;source:active?app.stingerSource:""
             }
-            Label {visible:app.page==="Bee" && beePanel.status===Loader.Error;Layout.fillWidth:true;wrapMode:Text.Wrap;text:qsTr("The optional Bee panel could not load. Other Hive views are still available.")}
+            Label {objectName:"stingerProblem";visible:app.page==="Stinger" && stingerPanel.status===Loader.Error;Layout.fillWidth:true;wrapMode:Text.Wrap;text:qsTr("Stinger could not be loaded. The rest of Hive works as usual.")}
             Heretic {visible:app.jokerMode && app.page==="Heretic";Layout.fillWidth:true;Layout.fillHeight:true}
 
             // ── Chat ────────────────────────────────────────────────────────
             ColumnLayout {
                 visible:app.page==="Chat";Layout.fillWidth:true;Layout.fillHeight:true;spacing:6
+                Rectangle {
+                    objectName:"passBanner";visible:!!app.selectedRoom.visitor;Layout.fillWidth:true;implicitHeight:passRow.implicitHeight+12;radius:8;color:"#1b2a40";border.color:app.theme.line
+                    RowLayout {id:passRow;anchors.fill:parent;anchors.leftMargin:12;anchors.rightMargin:4
+                        Small {objectName:"passText";Layout.fillWidth:true;color:app.theme.text;text:app.passLine(app.selectedRoom)}
+                        Action {objectName:"passEnd";visible:!!app.selectedRoom.visitor && !!app.selectedRoom.visitor.active;text:qsTr("End now");enabled:!app.busy;onClicked:endPassDialog.open()}
+                    }
+                }
                 RowLayout {visible:app.chatSearchOpen;Layout.fillWidth:true
                     TextField {id:chatSearch;objectName:"chatSearch";Layout.fillWidth:true;placeholderText:qsTr("Search this group's messages");onAccepted:app.searchChat()}
                     Button {text:qsTr("Search");onClicked:app.searchChat()}
@@ -904,8 +1011,9 @@ ApplicationWindow {
                     visible:app.found===null
                     Layout.fillWidth:true;Layout.preferredHeight:app.composerHeight || Math.min(220,Math.max(94,composer.contentHeight+30));color:"#111824";radius:12;border.color:composer.activeFocus?"#66e3ed":"#3e5068"
                     ScrollView {id:composerScroll;anchors.fill:parent;anchors.margins:8;anchors.rightMargin:62;clip:true;contentWidth:availableWidth
-                        TextArea {
-                            id:composer;objectName:"composer";width:composerScroll.availableWidth;placeholderTextColor:"#9aaac3";placeholderText:qsTr("› Message the group… or drop files here");wrapMode:TextEdit.Wrap;selectByMouse:true;background:null
+                        Writing {
+                            id:composer;objectName:"composer";width:composerScroll.availableWidth;placeholderTextColor:"#9aaac3";placeholderText:qsTr("› Message the group… drop or paste files and pictures here");wrapMode:TextEdit.Wrap;selectByMouse:true;background:null
+                            takesFiles:true;onFilesPasted:paths=>{app.files=app.files.concat(paths.filter(p=>!app.files.includes(p)));app.saveDraft()}
                             onTextChanged:{app.requestId="";app.saveDraft();if(text.includes("@"))previewDelay.restart()}
 
                         }
@@ -977,7 +1085,7 @@ ApplicationWindow {
                             Label {width:parent.width;text:cell.modelData.title || "";textFormat:Text.PlainText;wrapMode:Text.Wrap;horizontalAlignment:Text.AlignHCenter;font.bold:true;maximumLineCount:2;elide:Text.ElideRight}
                             Small {width:parent.width;text:cell.modelData.body || "";horizontalAlignment:Text.AlignHCenter}
                         }}
-                        onClicked:{app.remember();app.knowledgeProject=modelData.project;app.search()}
+                        onClicked:{app.remember();app.knowledgeProject=modelData.project || "";app.search()}
                     }
                 }
                 ListView {
@@ -1035,8 +1143,8 @@ ApplicationWindow {
                             readonly property bool allowed:modelData.rooms.includes(app.roomId)
                             width:300;height:workerCard.implicitHeight+20
                             ColumnLayout {id:workerCard;anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.margins:10;spacing:4
-                                Label {text:(app.workerInfo[workerTile.modelData.name] || [workerTile.modelData.name])[0];font.bold:true}
-                                Small {Layout.fillWidth:true;text:(app.workerInfo[workerTile.modelData.name] || ["",""])[1]}
+                                Label {text:workerTile.modelData.title || workerTile.modelData.name;font.bold:true}
+                                Small {Layout.fillWidth:true;visible:text.length>0;text:workerTile.modelData.about || ""}
                                 Small {Layout.fillWidth:true;visible:!workerTile.allowed;text:qsTr("Not enabled for %1.").arg(app.roomName)}
                                 Button {text:qsTr("Run…");enabled:!app.workerBusy && workerTile.allowed;onClicked:{workerName.text=workerTile.modelData.name;mediaInput.text="";workerDialog.open()}}
                             }
@@ -1057,7 +1165,7 @@ ApplicationWindow {
                         required property var modelData;width:ListView.view.width;height:58
                         contentItem:ColumnLayout {spacing:2
                             RowLayout {Layout.fillWidth:true
-                                Label {text:(app.workerInfo[reportRow.modelData.worker] || [reportRow.modelData.worker])[0];font.bold:true}
+                                Label {text:app.workerTitle(reportRow.modelData.worker);font.bold:true}
                                 Small {Layout.fillWidth:true;text:app.when(reportRow.modelData.report.checked_at)}
                             }
                             Small {Layout.fillWidth:true;elide:Text.ElideRight;maximumLineCount:1;wrapMode:Text.NoWrap;text:app.reportLine(reportRow.modelData.report)}
@@ -1092,14 +1200,14 @@ ApplicationWindow {
                         Action {required property var modelData;text:modelData.title+"  ·  "+qsTr("version %1").arg(modelData.revision);highlighted:app.brief.id===modelData.id;enabled:!app.busy;onClicked:app.openBrief(modelData.id)}
                     }
                 }
-                TextField {id:briefTitle;objectName:"briefTitle";Layout.fillWidth:true;placeholderText:qsTr("Title");maximumLength:160;onTextEdited:app.briefDirty=true}
+                TextField {id:briefTitle;objectName:"briefTitle";Layout.fillWidth:true;placeholderText:qsTr("Title");maximumLength:160;onTextChanged:app.briefEdited()}
                 Rectangle {
                     Layout.fillWidth:true;Layout.fillHeight:true;color:"#111824";radius:12;border.color:briefBody.activeFocus?"#66e3ed":"#3e5068"
                     ScrollView {id:briefScroll;anchors.fill:parent;anchors.margins:8;anchors.rightMargin:62;clip:true;contentWidth:availableWidth
-                        TextArea {
+                        Writing {
                             id:briefBody;objectName:"briefBody";width:briefScroll.availableWidth;placeholderTextColor:"#9aaac3";placeholderText:qsTr("Write or paste the whole thing here. Length is not a problem.")
                             wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;selectByMouse:true;background:null
-                            Keys.onPressed:event=>{if(event.text || event.key===Qt.Key_Backspace || event.key===Qt.Key_Delete || event.matches(StandardKey.Paste) || event.matches(StandardKey.Cut))app.briefDirty=true}
+                            onTextChanged:app.briefEdited()
                         }
                     }
                 }
@@ -1301,7 +1409,7 @@ ApplicationWindow {
                         Heading {text:qsTr("2 · What do you want done?")}
                         Card {Layout.fillWidth:true;implicitHeight:130
                             ScrollView {id:goalScroll;anchors.fill:parent;anchors.margins:6;clip:true;contentWidth:availableWidth
-                                TextArea {id:goalText;objectName:"projectGoal";width:goalScroll.availableWidth;wrapMode:TextEdit.Wrap;selectByMouse:true;background:null;placeholderText:qsTr("The goal or first request. This becomes the first message in the project. You can leave it empty.")}
+                                Writing {id:goalText;objectName:"projectGoal";width:goalScroll.availableWidth;wrapMode:TextEdit.Wrap;selectByMouse:true;background:null;placeholderText:qsTr("The goal or first request. This becomes the first message in the project. You can leave it empty.")}
                             }
                         }
                         CheckBox {id:kickoff;visible:!!goalText.text.trim();checked:true;text:qsTr("Send this to the team as soon as the project is created (this wakes them)")}
@@ -1428,9 +1536,12 @@ ApplicationWindow {
                      {label:qsTr("Search this chat"),hint:qsTr("Do"),inGroup:true,run:()=>{app.showPage("Chat");app.chatSearchOpen=true;chatSearch.forceActiveFocus()}},
                      {label:qsTr("Group settings: add or remove assistants"),hint:qsTr("Do"),inGroup:true,run:()=>app.editGroup(false)},
                      {label:qsTr("Mark this group read"),hint:qsTr("Do"),inGroup:true,run:()=>app.command("mark-room",{})},
-                     {label:qsTr("App settings"),hint:qsTr("Do"),run:()=>{ccwAddress.text=app.ccw;plainMessages.checked=!app.rich;appSettings.open()}},
+                     {label:qsTr("Visitor pass: bring groups together for a while"),hint:qsTr("Do"),run:()=>app.openPass()},
+                     {label:qsTr("Stinger: chat with a model on this computer"),hint:qsTr("Go"),run:()=>app.showPage("Stinger"),when:!!app.stingerSource},
+                     {label:qsTr("Stinger: open in its own window"),hint:qsTr("Do"),run:()=>app.openStingerWindow(),when:backend.stingerWindow},
+                     {label:qsTr("App settings"),hint:qsTr("Do"),run:()=>{shortcutAddress.text=app.shortcut;plainMessages.checked=!app.rich;appSettings.open()}},
                      {label:qsTr("Hive on your phone"),hint:qsTr("Do"),run:()=>phoneDialog.open()}]
-                .filter(c=>!!app.roomId || !c.inGroup))
+                .filter(c=>(!!app.roomId || !c.inGroup) && c.when!==false))
             .filter(c=>c.label.toLowerCase().includes(jump.text.trim().toLowerCase()))
         function pick(choice){
             if(!choice)return
@@ -1475,12 +1586,12 @@ ApplicationWindow {
         Label {width:parent.width;wrapMode:Text.Wrap;text:qsTr("These are requests whose reply never arrived and whose alert has expired. Dismissing keeps their history and sends nothing. Newer alerts are left alone.")}
         onAccepted:app.submit("dismiss-expired",{op:"dismiss-expired"})
     }
-    Dialog {id:workerDialog;title:(app.workerInfo[workerName.text] || [qsTr("Run worker")])[0];anchors.centerIn:parent;width:620;modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
+    Dialog {id:workerDialog;readonly property var job:app.workerEntry(workerName.text);title:workerName.text?app.workerTitle(workerName.text):qsTr("Run worker");anchors.centerIn:parent;width:620;modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
         ColumnLayout {width:parent.width
             Label {id:workerName;visible:false}
-            Small {Layout.fillWidth:true;text:workerName.text==="orange-pi-health"?qsTr("Reads the existing Orange Pi status endpoint."):workerName.text==="video-export-qa"?qsTr("Choose the approved handoff JSON file, or paste its contents. The worker validates it before processing."):qsTr("Enter the exported video’s absolute path, accessible to the configured worker.")}
-            TextArea {id:mediaInput;visible:workerName.text!=="orange-pi-health";Layout.fillWidth:true;Layout.preferredHeight:140;wrapMode:TextEdit.Wrap;placeholderText:qsTr("Media path or handoff JSON")}
-            Action {visible:workerName.text!=="orange-pi-health";text:qsTr("Choose file…");onClicked:{app.pickerTarget="worker";backend.chooseFiles()}}
+            Small {Layout.fillWidth:true;text:workerDialog.job.hint || (workerDialog.job.needsMedia?qsTr("Give the file path or text this job checks."):qsTr("This job needs nothing more from you."))}
+            TextArea {id:mediaInput;visible:workerDialog.job.needsMedia===true;Layout.fillWidth:true;Layout.preferredHeight:140;wrapMode:TextEdit.Wrap;placeholderText:qsTr("File path or text for this job")}
+            Action {visible:workerDialog.job.needsMedia===true;text:qsTr("Choose file…");onClicked:{app.pickerTarget="worker";backend.chooseFiles()}}
             Small {text:qsTr("This starts a real worker job. It does not start an AI chat.")}
         }
         onAccepted:if(app.api("worker-run",{op:"worker-run",room:app.roomId,name:workerName.text,media:mediaInput.text,request:"hive-"+Date.now()+"-"+Math.random()}))app.workerBusy=true
@@ -1496,17 +1607,17 @@ ApplicationWindow {
     Dialog {id:appSettings;title:qsTr("App settings");anchors.centerIn:parent;width:620;modal:true;standardButtons:Dialog.Save|Dialog.Cancel
         ColumnLayout {width:parent.width
             CheckBox {id:plainMessages;text:qsTr("Show messages as plain text, without headings, lists and code formatting")}
-            Label {text:qsTr("Optional CCW attachment")}
-            Small {Layout.fillWidth:true;text:qsTr("Enter your CCW address to show an Open CCW shortcut. Leave blank to keep it detached. Bee is an optional local extension.")}
-            TextField {id:ccwAddress;Layout.fillWidth:true;placeholderText:"http://127.0.0.1:…"}
+            Label {text:qsTr("Optional shortcut")}
+            Small {Layout.fillWidth:true;text:qsTr("Enter the address of another tool you use to show an Open shortcut button here. Leave blank for none.")}
+            TextField {id:shortcutAddress;objectName:"shortcutAddress";Layout.fillWidth:true;placeholderText:"http://127.0.0.1:…"}
             Button {objectName:"openPhone";text:qsTr("Hive on your phone…");onClicked:{appSettings.reject();phoneDialog.open()}}
             Small {text:qsTr("Hive runs locally. Closing this window does not stop its services.")}
         }
         onAccepted:{
             app.rich=!plainMessages.checked;backend.setPreference("plainMessages",plainMessages.checked?"1":"")
-            let value=ccwAddress.text.trim()
-            if(value && !/^https?:\/\//.test(value)){app.say(qsTr("Use an http or https address for CCW"),true);return}
-            app.ccw=value;backend.setPreference("ccw",value)
+            let value=shortcutAddress.text.trim()
+            if(value && !/^https?:\/\//.test(value)){app.say(qsTr("Use an http or https address for the shortcut"),true);return}
+            app.shortcut=value;backend.setPreference("shortcut",value)
         }
     }
     Dialog {id:hookDialog;title:qsTr("Connect this Grok chat’s webhook");anchors.centerIn:parent;width:650;modal:true;standardButtons:Dialog.Save|Dialog.Cancel
@@ -1541,6 +1652,38 @@ ApplicationWindow {
     Dialog {id:testDialog;property string chat:"";title:qsTr("Send a connection test?");anchors.centerIn:parent;width:540;modal:true;standardButtons:Dialog.Yes|Dialog.No
         Label {width:parent.width;wrapMode:Text.Wrap;text:qsTr("This wakes %1 and uses its account. A queued request is not proof of a reply. Check the reply in Chat or any failure in Activity.").arg(testDialog.chat)}
         onAccepted:app.command("post",{to_chat:chat,value:qsTr("Hive connection test only. Reply once with your chat name and whether this reached the original conversation, a relay, or a separate run. Do not start other work."),request:"hive-test-"+Date.now()})
+    }
+    Dialog {
+        id:passDialog;objectName:"passDialog";title:qsTr("Visitor pass: one room for several groups, for a while");anchors.centerIn:parent;width:640;modal:true
+        readonly property bool ready:app.passChosen.length>=2 && app.passChosen.length<=8 && passName.text.trim().length>0 && !app.busy
+        ColumnLayout {width:parent.width;spacing:8
+            Label {Layout.fillWidth:true;wrapMode:Text.Wrap;text:qsTr("The chats connected to the groups you pick meet in one new room. Their own groups and histories stay as they are and nothing is copied across, so say in the new room what they should work on. When the pass ends, the chats can no longer read or post there; you keep the conversation.")}
+            Small {text:qsTr("Groups to bring together (2 to 8)")}
+            ScrollView {Layout.fillWidth:true;Layout.preferredHeight:Math.min(230,passList.implicitHeight);clip:true
+                ColumnLayout {id:passList;spacing:0
+                    // Built again each time the dialog opens, so the ticks always match what is chosen.
+                    Repeater {model:passDialog.visible?app.sortedRooms.filter(r=>!r.visitor):[]
+                        CheckBox {required property var modelData;objectName:"pass-"+modelData.id;text:modelData.name;checked:app.passChosen.includes(modelData.id)
+                            onToggled:app.passChosen=checked?app.passChosen.concat([modelData.id]):app.passChosen.filter(id=>id!==modelData.id)}
+                    }
+                }
+            }
+            TextField {id:passName;objectName:"passName";Layout.fillWidth:true;maximumLength:80;placeholderText:qsTr("Name of the shared room, for example: Local chat integration")}
+            RowLayout {Layout.fillWidth:true;spacing:8
+                Label {text:qsTr("Ends after")}
+                ComboBox {id:passHours;objectName:"passHours";readonly property var hours:[1,8,24,72,168];model:[qsTr("1 hour"),qsTr("8 hours"),qsTr("1 day"),qsTr("3 days"),qsTr("7 days")];currentIndex:2}
+                Small {Layout.fillWidth:true;text:qsTr("You can end it sooner. To go on longer, make a new pass.")}
+            }
+        }
+        footer:DialogButtonBox {
+            Button {objectName:"passCreate";text:qsTr("Create the room");enabled:passDialog.ready;highlighted:true;DialogButtonBox.buttonRole:DialogButtonBox.AcceptRole}
+            Button {text:qsTr("Cancel");DialogButtonBox.buttonRole:DialogButtonBox.RejectRole}
+        }
+        onAccepted:app.submit("visitor-create",{op:"visitor-create",name:passName.text.trim(),rooms:app.passChosen,hours:passHours.hours[passHours.currentIndex]})
+    }
+    Dialog {id:endPassDialog;objectName:"endPassDialog";title:qsTr("End this visitor pass now?");anchors.centerIn:parent;width:560;modal:true;standardButtons:Dialog.Yes|Dialog.No
+        Label {width:parent.width;wrapMode:Text.Wrap;text:qsTr("The chats lose this room at once, and requests still waiting here are cancelled. Work a chat has already started is not stopped, but it can no longer answer here. The conversation stays with you. A pass that has ended cannot be reopened; you would make a new one.")}
+        onAccepted:app.submit("visitor-close",{op:"visitor-close",room:app.roomId})
     }
     Dialog {id:deleteDialog;title:qsTr("Delete project group?");anchors.centerIn:parent;width:560;modal:true;standardButtons:Dialog.Yes|Dialog.No
         ColumnLayout {width:parent.width

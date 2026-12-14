@@ -5,3 +5,5 @@ TEMPLATE = app
 SOURCES += src/main.cpp src/backend.cpp
 HEADERS += src/backend.h
 RESOURCES += src/resources.qrc
+CONFIG += link_pkgconfig
+PKGCONFIG += hunspell

@@ -1,0 +1,41 @@
+<RCC>
+    <qresource prefix="/stinger">
+        <file alias="PlainComboBox.qml">PlainComboBox.qml</file>
+        <file alias="PlainLabel.qml">PlainLabel.qml</file>
+        <file alias="PlainText.qml">PlainText.qml</file>
+        <file alias="PlainToolTip.qml">PlainToolTip.qml</file>
+
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="StingerDialog.qml">StingerDialog.qml</file>
+        <file alias="FormFields.qml">FormFields.qml</file>
+        <file alias="SessionDialog.qml">SessionDialog.qml</file>
+        <file alias="RuntimeSetupDialog.qml">RuntimeSetupDialog.qml</file>
+        <file alias="ModelFoldersDialog.qml">ModelFoldersDialog.qml</file>
+        <file alias="TerminalMenu.qml">TerminalMenu.qml</file>
+        <file alias="GagEditor.qml">GagEditor.qml</file>
+        <file alias="JokerDeck.qml">JokerDeck.qml</file>
+        <file alias="EmojiPicker.qml">EmojiPicker.qml</file>
+        <file alias="PagesDialog.qml">PagesDialog.qml</file>
+        <file alias="WorkspaceDialog.qml">WorkspaceDialog.qml</file>
+        <file alias="DesktopToolsDialog.qml">DesktopToolsDialog.qml</file>
+        <file alias="SkillsDialog.qml">SkillsDialog.qml</file>
+        <file alias="AppDialogs.qml">AppDialogs.qml</file>
+        <file alias="CapabilityDialog.qml">CapabilityDialog.qml</file>
+        <file alias="JobDialogs.qml">JobDialogs.qml</file>
+        <file alias="StingerView.qml">StingerView.qml</file>
+        <file alias="StingerLook.qml">StingerLook.qml</file>
+        <file alias="Honeycomb.qml">Honeycomb.qml</file>
+        <file alias="JokerHex.qml">JokerHex.qml</file>
+        <file alias="NeonComb.qml">NeonComb.qml</file>
+        <file alias="GlowButton.qml">GlowButton.qml</file>
+        <file alias="joker-laugh.wav">../share/joker-laugh.wav</file>
+        <file alias="stinger.png">../share/stinger.png</file>
+        <file alias="ChipButton.qml">ChipButton.qml</file>
+        <file alias="PrivatePane.qml">PrivatePane.qml</file>
+        <file alias="microphone.svg">../share/microphone.svg</file>
+        <file alias="speaker.svg">../share/speaker.svg</file>
+        <file alias="assistant.svg">../share/assistant.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/da.json">i18n/da.json</file>
+    </qresource>
+</RCC>

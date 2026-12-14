@@ -21,8 +21,12 @@ def run(folder, state=STATE, keep=KEEP):
         # SQLite's own backup gives a consistent copy while the dispatcher keeps writing.
         with closing(sqlite3.connect((state/'room.db').as_uri()+'?mode=ro', uri=True, timeout=30)) as source, \
              closing(sqlite3.connect(partial)) as copy:
-            source.backup(copy)
+            # Pin the count and copy to one read snapshot; a later writer must not
+            # make a valid backup look incomplete.
+            source.execute('BEGIN')
             expected = source.execute('SELECT count(*) FROM messages').fetchone()[0]
+            source.backup(copy)
+            source.rollback()
             # Make the copy one self-contained file, then check it before it counts as a backup.
             copy.execute('PRAGMA journal_mode=DELETE')
             if copy.execute('PRAGMA integrity_check').fetchone() != ('ok',):

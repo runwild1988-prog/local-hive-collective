@@ -93,7 +93,7 @@ def clean_up():
 def main():
     packages = [Path(sys.argv[1])] if sys.argv[1:] else sorted((ROOT / "pkgbuild").glob("hive-*.pkg.tar.zst"), key=lambda p: p.stat().st_mtime)
     if not packages or not packages[-1].exists():
-        sys.exit("No package found. Build one first: cd pkgbuild && makepkg -f")
+        sys.exit("No package found. Build one first: bin/package")
     package = packages[-1].resolve()
     if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
         sys.exit("This check needs admin rights (sudo) without a password prompt.")

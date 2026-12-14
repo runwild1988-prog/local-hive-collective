@@ -8,6 +8,7 @@ Popup {
     id:guide
     required property var app
     property var now:[]            // live findings from the bridge's "guide" check
+    property string failed:""      // why the last check gave no answer; then nothing is known, and nothing is called working
     property bool checking:false
     property int expanded:-1         // index into shown of the answer that is expanded
     readonly property var all:helpTopics.topics
@@ -38,7 +39,10 @@ Popup {
         function onResult(tag,json){
             if(tag!=="guide")return
             guide.checking=false
-            try{let value=JSON.parse(json);guide.now=Array.isArray(value)?value:[]}catch(e){guide.now=[]}
+            let value=null
+            try{value=JSON.parse(json)}catch(e){}
+            if(Array.isArray(value)){guide.now=value;guide.failed=""}
+            else {guide.now=[];guide.failed=String((value && value.error) || qsTr("The check gave no answer."))}
         }
     }
     x:parent?parent.width-width:0;y:0;width:parent?Math.min(460,parent.width*0.46):460;height:parent?parent.height:600
@@ -63,8 +67,18 @@ Popup {
                 // ── Right now ────────────────────────────────────────────────
                 Label {visible:!ask.text.trim();text:qsTr("Right now");font.bold:true;color:guide.app.theme.cyan}
                 Label {
-                    objectName:"guideCalm";visible:!ask.text.trim() && !guide.now.length;Layout.fillWidth:true;wrapMode:Text.Wrap;color:guide.app.theme.muted;textFormat:Text.PlainText
+                    objectName:"guideCalm";visible:!ask.text.trim() && !guide.now.length && (!guide.failed || guide.checking);Layout.fillWidth:true;wrapMode:Text.Wrap;color:guide.app.theme.muted;textFormat:Text.PlainText
                     text:guide.checking?qsTr("Checking…"):!guide.app.started?qsTr("Finish setup first: enter your name and choose Set up Hive."):qsTr("Nothing needs you. Everything Hive can check is working.")
+                }
+                Rectangle {
+                    objectName:"guideFailed";visible:!ask.text.trim() && !!guide.failed && !guide.checking
+                    Layout.fillWidth:true;implicitHeight:failure.implicitHeight+18;radius:8;color:"#3d2039";border.color:guide.app.theme.line
+                    ColumnLayout {id:failure;anchors.fill:parent;anchors.margins:9;spacing:4
+                        Label {Layout.fillWidth:true;wrapMode:Text.Wrap;font.bold:true;textFormat:Text.PlainText;text:qsTr("Hive could not check right now")}
+                        Label {objectName:"guideFailedWhy";Layout.fillWidth:true;wrapMode:Text.Wrap;textFormat:Text.PlainText;color:guide.app.theme.muted
+                            text:qsTr("%1 So it is not known whether anything needs you.").arg(guide.failed)}
+                        Button {objectName:"guideCheckAgain";text:qsTr("Check again");onClicked:guide.check()}
+                    }
                 }
                 Repeater {
                     model:ask.text.trim()?[]:guide.now

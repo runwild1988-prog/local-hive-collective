@@ -7,12 +7,13 @@ _each_user() {
 }
 
 post_upgrade() {
-    # Running services keep the old program in memory until they are restarted.
-    _each_user try-restart hive-delivery.service
+    # Running services keep the old program in memory until they are restarted. One that is off stays off.
+    _each_user try-restart hive-delivery.service hive-phone.service
 }
 
 pre_remove() {
-    _each_user disable --now hive-delivery.service hive-knowledge.timer
+    _each_user disable --now hive-delivery.service hive-knowledge.timer hive-phone.service
+    _each_user stop hive-knowledge.service
 }
 
 post_remove() {

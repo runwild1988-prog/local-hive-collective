@@ -1,0 +1,1 @@
+HOME="$(mktemp -d)" XDG_CONFIG_HOME= XDG_DATA_HOME= XDG_STATE_HOME= python3 -I -B -W ignore tests/test_runtime.py

@@ -59,6 +59,16 @@ class Voice(unittest.TestCase):
         self.assertEqual(v.plain(ValueError('Superwhisper is busy.')),'Superwhisper is busy.')
         class Refused:
             def open(self,*a,**k):raise ConnectionRefusedError(111,'Connection refused')
-        with patch.object(v.urllib.request,'build_opener',return_value=Refused()),patch.object(v,'event'):
-            with self.assertRaisesRegex(ValueError,'local voice service'):v.speak('hello')
+        with patch.object(v.urllib.request,'build_opener',return_value=Refused()) as opener,patch.object(v,'event'):
+            # No voice service named: nothing is contacted at all, whatever may be listening on this computer.
+            with patch.dict(v.os.environ,{},clear=False):
+                v.os.environ.pop('HIVE_VOICE_SERVICE',None)
+                with self.assertRaisesRegex(ValueError,'none is set up'):v.speak('hello')
+            for elsewhere in ('http://192.0.2.7:47900','https://127.0.0.1:47900','http://user@127.0.0.1:47900','127.0.0.1:47900'):
+                with patch.dict(v.os.environ,{'HIVE_VOICE_SERVICE':elsewhere}):
+                    with self.assertRaisesRegex(ValueError,'none is set up'):v.speak('hello')
+            opener.assert_not_called()
+            with patch.dict(v.os.environ,{'HIVE_VOICE_SERVICE':'http://127.0.0.1:47999'}):
+                with self.assertRaisesRegex(ValueError,'local voice service'):v.speak('hello')
+            opener.assert_called_once()
 if __name__=='__main__':unittest.main()

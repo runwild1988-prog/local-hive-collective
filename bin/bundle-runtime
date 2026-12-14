@@ -4,16 +4,14 @@
 set -eu
 dest=${1:?usage: bundle-runtime DEST}
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-# The public source carries both engines in runtime/. On the PC Hive started on they are two folders of their own.
-if [ -d "$root/runtime/board" ] && [ -d "$root/runtime/mind" ]; then
-    own_board=$root/runtime/board; own_mind=$root/runtime/mind
-else
-    own_board=$HOME/Work/common-room; own_mind="$HOME/AI Projects/The Hive Mind"
+# The source carries both engines in runtime/. A developer who keeps them elsewhere names the two folders.
+board=${HIVE_ROOM_SOURCE:-$root/runtime/board}
+mind=${HIVE_MIND_SOURCE:-$root/runtime/mind}
+if [ ! -d "$board" ] || [ ! -d "$mind" ]; then
+    echo "bundle-runtime: no engines in $root/runtime; set HIVE_ROOM_SOURCE and HIVE_MIND_SOURCE to where they are" >&2; exit 1
 fi
-board=${HIVE_ROOM_SOURCE:-$own_board}
-mind=${HIVE_MIND_SOURCE:-$own_mind}
 mkdir -p "$dest/board" "$dest/mind"
-for name in room groups existing replies directory audience awareness attachments tasks health identity bootstrap position backup undo briefs diagnostics; do
+for name in room groups existing replies directory audience awareness attachments tasks health identity bootstrap position backup undo briefs diagnostics visitors; do
     install -m644 "$board/$name.py" "$dest/board/$name.py"
 done
 chmod 755 "$dest/board/room.py"

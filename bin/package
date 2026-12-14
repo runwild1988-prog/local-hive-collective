@@ -1,0 +1,8 @@
+#!/bin/sh
+# Build the package from this folder: pkgbuild/hive-VERSION-1-x86_64.pkg.tar.zst
+# The same as "cd pkgbuild && makepkg -f", except that the package's build record does not get the list of
+# everything else installed on the computer it was built on (see pkgbuild/pacman-for-build).
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root/pkgbuild"
+PACMAN="$root/pkgbuild/pacman-for-build" exec makepkg -f "$@"

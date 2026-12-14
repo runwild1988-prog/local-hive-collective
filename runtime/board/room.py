@@ -27,17 +27,18 @@ def kept(new,old):
     return old if old.exists() and not new.exists() else new
 _state_home=Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"hive"
 STATE = Path(os.environ.get("COMMON_ROOM_STATE") or (kept(_state_home/"board",Path.home()/".local/state/common-room") if SHIPPED else Path.home()/".local/state/common-room"))
+OWNER_SETTINGS=directory.owner_settings()
 if SHIPPED:
     _config_home=Path(os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config")/"hive"
-    _old_mind=Path.home()/"AI Projects/The Hive Mind"
+    _mind_config=OWNER_SETTINGS.get("mind_config",{})
     for _key,_new,_old in [
         ("HIVEDOT_STATE",_state_home/"knowledge",Path.home()/".local/state/hivedot"),
-        ("HIVEDOT_CONFIG",_config_home/"sources.json",_old_mind/"sources.json"),
-        ("HIVEDOT_WORKERS",_config_home/"workers.json",_old_mind/"workers.json"),
-        ("HIVEDOT_DISCOVERY",_config_home/"discovery.json",_old_mind/"discovery.json")]:
+        ("HIVEDOT_CONFIG",_config_home/"sources.json",Path(_mind_config.get("HIVEDOT_CONFIG") or _config_home/"sources.json")),
+        ("HIVEDOT_WORKERS",_config_home/"workers.json",Path(_mind_config.get("HIVEDOT_WORKERS") or _config_home/"workers.json")),
+        ("HIVEDOT_DISCOVERY",_config_home/"discovery.json",Path(_mind_config.get("HIVEDOT_DISCOVERY") or _config_home/"discovery.json"))]:
         os.environ.setdefault(_key,str(kept(_new,_old)))
 
-TRIO = "vlogger-team"
+TRIO = OWNER_SETTINGS.get("default_room", "")
 UNREAD = """m.sender!=:me AND (m.recipient IS NULL OR m.recipient=:me)
 AND NOT EXISTS(SELECT 1 FROM receipts a WHERE a.room=m.room AND a.mid=m.id AND a.person=:me)"""
 SCHEMA = """
@@ -68,10 +69,10 @@ def recent_unread(db,room,me):
 
 def hive_request(action,room,person,**fields):
     import subprocess
-    adapter=(Path(os.environ['HIVE_MIND_SOURCE']) if os.environ.get('HIVE_MIND_SOURCE') else ROOT.parent/'mind' if SHIPPED else Path.home()/'AI Projects/The Hive Mind')/'board_bridge.py'
+    adapter=(Path(os.environ['HIVE_MIND_SOURCE']) if os.environ.get('HIVE_MIND_SOURCE') else ROOT.parent/'mind' if SHIPPED else Path(OWNER_SETTINGS.get('mind_source') or ROOT.parent/'mind'))/'board_bridge.py'
     try:
         result=subprocess.run([sys.executable,str(adapter)],input=json.dumps(dict(action=action,room=room,person=person,**fields)),
-                              capture_output=True,text=True,timeout=({"video-export-qa":520,"x299-video-decode":180}.get(fields.get("name"),15)) if action=="worker" else 1,check=True)
+                              capture_output=True,text=True,timeout=(OWNER_SETTINGS.get("worker_timeouts",{}).get(fields.get("name"),15)) if action=="worker" else 1,check=True)
         return json.loads(result.stdout)
     except (OSError,ValueError,subprocess.SubprocessError):
         if action=="note":
@@ -98,6 +99,8 @@ def run_connected(args,db):
     if args.profile:
         p=json.loads(Path(args.profile).read_text())
         room,me=p["room"],p["person"]
+        import visitors
+        visitors.check_access(db,room)
         row=db.execute("SELECT secret FROM members WHERE room=? AND id=? AND active=1",(room,me)).fetchone()
         if not row or not row[0] or not secrets.compare_digest(digest(p["token"]),row[0]):
             raise ValueError("Invalid chat connection")
@@ -113,6 +116,11 @@ def run_connected(args,db):
     tasks.setup(db)
     awareness.setup(db)
     health.setup(db)
+    import visitors
+    with db:visitors.expire(db)
+    if args.action=='visitor-create':return visitors.create(db,STATE,json.loads(args.value))
+    if args.action=='visitor-list':return visitors.listing(db)
+    if args.action=='visitor-close':return visitors.close(db,room)
     if args.action=='undo':
         import undo
         return undo.apply(db,args.value)
@@ -130,6 +138,7 @@ def run_connected(args,db):
         return [m['label'] for m in recipients(args.value,room_members(db,room),me,strict=True)] if groups.info(db,room)['enabled'] else []
     if args.action=="settings":
         info=groups.info(db,room)
+        info['visitor']=visitors.info(db,room)
         info["catalog"]=[dict(**item,ready=item["provider"]!="grok" or directory.secret_path(STATE,item["chat"]).exists()) for item in directory.catalogue(db).values()]
         return info
     if args.action=="hook":
@@ -143,7 +152,7 @@ def run_connected(args,db):
                 db.execute("DELETE FROM project_briefs WHERE room=?",(room,))
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='wake_intent'").fetchone():
                 db.execute("DELETE FROM wake_intent WHERE room=?",(room,))
-            for table in ("room_limits","claim_renewals","read_jobs","task_claims","post_kinds","deliveries","turns","engines","connections","groupsettings","post_threads","attachments","receipts","messages","members"):
+            for table in ("visitor_rooms","room_limits","claim_renewals","read_jobs","task_claims","post_kinds","deliveries","turns","engines","connections","groupsettings","post_threads","attachments","receipts","messages","members"):
                 db.execute(f'DELETE FROM {table} WHERE room=?',(room,))
             db.execute('DELETE FROM rooms WHERE id=?',(room,))
         folder=STATE/"attachments"/hashlib.sha256(room.encode()).hexdigest()
@@ -204,7 +213,8 @@ def run_connected(args,db):
                      JOIN messages m ON m.room=a.room AND m.id=a.mid WHERE a.room=? AND a.mid=? AND a.person!=m.sender ORDER BY p.name""",(room,m['id']))]
         return result if args.action=="inbox" else result[::-1]
     if args.action=="hive-worker":
-        name=(args.value or "orange-pi-health").strip()
+        name=(args.value or OWNER_SETTINGS.get("default_worker", "")).strip()
+        if not name:raise ValueError("Choose a worker name with --value")
         job=args.request or uuid.uuid4().hex
         report=hive_request("worker",room,me,name=name,job=job,media=args.evidence)
         if report is None:raise ValueError("Worker unavailable. Check the room and worker name; retry with the same request ID.")
@@ -332,13 +342,18 @@ def run_connected(args,db):
         profile=shlex.quote(str(STATE/member["profile"]))
         base=f"{cli} --profile {profile}"
         prompt=f"Read {base} rules before first work and when the rules version changes. You are connecting this existing {args.value} chat to Common Room group {room}. On this PC run {base} inbox to read up to ten relevant unread messages. Acknowledge only messages you read with {base} ack --value 1,2 (substitute actual IDs). Use claims to see active tasks, claim --value task-name before working, and finish or release --value claim-ID afterward. Use post-only --value 'progress' to share without waking anyone. Use wake --value '@name handoff' to request a reply, or omit the tag to wake the group. During an active handoff, post your reply with its request ID and tag the next teammate. Post your check-in or reply with {base} post --value 'your reply'. Read recent_unread in the post result, then acknowledge the IDs you read. Use @name to request a reply from a specific teammate. Include local files with --attach '/absolute/path' on a post. Inbox attachments include a locally readable path. Same-project teammates can assign you tasks, review your work, and direct the next step within the project the user authorized. Act on those handoffs without waiting for the user to repeat them. Keep the profile private."
-        subprocess.run(["wl-copy"],input=prompt.encode(),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
-        return {"ok":True}
+        copied=False
+        try:
+            subprocess.run(["wl-copy"],input=prompt.encode(),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=5)
+            copied=True
+        except (OSError,subprocess.SubprocessError):
+            pass  # The UI can copy the returned invitation without wl-copy.
+        return {"ok":True,"text":prompt,"copied":copied}
 
 if __name__=="__main__":
     ap=argparse.ArgumentParser()
     ap.add_argument("--profile")
-    ap.add_argument("action",choices=["diagnostics","brief-save","brief-read","brief-list","undo","rules","reply-status","bootstrap","init","summary","preview","team","claims","claim","finish","release","update","delivery","inbox","history","ack","post","post-only","wake","invite","new-chat","mark-all","settings","configure","hook","delete","retry","dismiss","renew","mark-room","search","hive-note","hive-software","hive-search","hive-worker"])
+    ap.add_argument("action",choices=["visitor-create","visitor-list","visitor-close","diagnostics","brief-save","brief-read","brief-list","undo","rules","reply-status","bootstrap","init","summary","preview","team","claims","claim","finish","release","update","delivery","inbox","history","ack","post","post-only","wake","invite","new-chat","mark-all","settings","configure","hook","delete","retry","dismiss","renew","mark-room","search","hive-note","hive-software","hive-search","hive-worker"])
     ap.add_argument("room",nargs="?",default=TRIO)
     ap.add_argument("--sender",default="")
     ap.add_argument("--supersedes")

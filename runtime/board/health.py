@@ -23,6 +23,8 @@ def connect(path):
     return db
 
 def setup(db):
+    import visitors
+    visitors.setup(db)
     db.execute('CREATE TABLE IF NOT EXISTS room_limits(room TEXT,key TEXT,value INTEGER,PRIMARY KEY(room,key))')
     db.execute('CREATE TABLE IF NOT EXISTS delivery_audit(ticket TEXT,action TEXT,created REAL,detail TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS claim_renewals(room TEXT,claim_id INTEGER,updated REAL,PRIMARY KEY(room,claim_id))')
@@ -73,6 +75,8 @@ def recover(db,room,ticket,action):
     return {'ok':True,'undo':token}
 
 def maintain(db):
+    import visitors
+    visitors.expire(db)
     now=time.time()
     for (room,) in db.execute('SELECT id FROM rooms').fetchall():
         cfg=settings(db,room)

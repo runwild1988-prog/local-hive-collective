@@ -1,0 +1,9 @@
+#!/bin/sh
+# What makepkg uses in place of pacman while it builds this package (bin/package sets it).
+# makepkg asks pacman two kinds of things. Are the dependencies installed: answered by pacman as usual.
+# And what else is installed on this computer, to write the whole list into the package's build record:
+# that is nobody else's business, so it gets an empty answer.
+if [ "$#" -eq 1 ] && [ "$1" = "-Qi" ]; then
+    exit 0
+fi
+exec /usr/bin/pacman "$@"
